@@ -644,7 +644,7 @@ final class GameTrOfflineText {
         if (nextTurn >= 0) {
             // If assistant header was echoed at the very start, strip it; otherwise truncate subsequent turn.
             if (nextTurn == 0) {
-                s = s.replaceFirst("^<\|im_start\|>(?:assistant|system|user)?\s*", "");
+                s = s.replaceFirst("^<\\|im_start\\|>(?:assistant|system|user)?\\s*", "");
                 int second = s.indexOf("<|im_start|>");
                 if (second >= 0) s = s.substring(0, second);
             } else {
@@ -653,9 +653,9 @@ final class GameTrOfflineText {
         }
         s = s.replace("<|im_end|>", "").replace("<|endoftext|>", "").trim();
         if (s.startsWith("```")) {
-            s = s.replaceAll("^```[a-zA-Z]*\s*", "").replaceAll("\s*```$", "").trim();
+            s = s.replaceAll("^```[a-zA-Z]*\\s*", "").replaceAll("\\s*```$", "").trim();
         }
-        s = s.replaceFirst("^(?:译文|翻译结果|翻译|中文)\s*[:：]\s*", "").trim();
+        s = s.replaceFirst("^(?:译文|翻译结果|翻译|中文)\\s*[:：]\\s*", "").trim();
         if (isPromptLeak(s)) return "";
         if (s.length() > 420) s = s.substring(0, 419).trim() + "…";
         return s;
