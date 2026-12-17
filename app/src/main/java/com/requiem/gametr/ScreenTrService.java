@@ -5,9 +5,14 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStats;
+import android.app.usage.UsageStatsManager;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -28,27 +33,63 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.nio.ByteBuffer;
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Date;
+import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/** Foreground MediaProjection screen translator with auto-avoiding subtitle bar and draggable mini orb. */
+/**
+ * Foreground MediaProjection screen translator (v0.1.2):
+ * - 720p low-RAM capture + orientation rebuild + Qwen idle/trim release
+ * - Zero-config adaptive OCR hot-zone learning (with lightweight color-block expansion & full-frame fallback)
+ * - Masked anti-flicker grid diffing + normalized fuzzy cache with debounced async disk flush
+ * - Two-stage fast preview (ML Kit instant draft -> Qwen/Online seamless refine)
+ * - Separate top drag handle + scrollable body (no drag/scroll conflict), font/alpha/touch-lock
+ * - Orb quick-action menu + last-20 translation history overlay
+ */
 public final class ScreenTrService extends Service {
     static final String ACTION_START = "com.requiem.gametr.START";
     static final String ACTION_STOP = "com.requiem.gametr.STOP";
+    static final String ACTION_APPLY_SETTINGS = "com.requiem.gametr.APPLY_SETTINGS";
     static final String EXTRA_RESULT_CODE = "result_code";
     static final String EXTRA_RESULT_DATA = "result_data";
 
     private static final String CHANNEL_ID = "xc_gametr_capture";
     private static final int NOTIF_ID = 1001;
+    private static final int MAX_CAPTURE_DIM = 1280;
+    private static final long QWEN_IDLE_RELEASE_MS = 45_000L;
+    private static final int MAX_HISTORY = 20;
 
     static volatile boolean running = false;
     static volatile String liveStatus = "待机中";
+
+    private static final class HistoryItem {
+        final String time;
+        final String tag;
+        final String zh;
+        final String en;
+        HistoryItem(String time, String tag, String zh, String en) {
+            this.time = time;
+            this.tag = tag;
+            this.zh = zh;
+            this.en = en;
+        }
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
@@ -56,12 +97,17 @@ public final class ScreenTrService extends Service {
         t.setDaemon(true);
         return t;
     });
+    private final AtomicInteger reqSeq = new AtomicInteger(0);
+    private final Deque<HistoryItem> history = new ArrayDeque<>();
+    private final Map<String, GameTrHotZone> hotZones = new LinkedHashMap<>();
 
     private WindowManager wm;
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
     private int screenW, screenH, screenDpi;
+    private int capW, capH, capDpi;
+    private float density = 2f;
 
     private TrSettings settings;
     private GameTrStore store;
@@ -71,29 +117,61 @@ public final class ScreenTrService extends Service {
 
     private TextView orbView;
     private WindowManager.LayoutParams orbParams;
+
+    private LinearLayout orbMenuView;
+    private WindowManager.LayoutParams orbMenuParams;
+
+    private LinearLayout historyPanel;
+    private TextView historyBodyView;
+    private WindowManager.LayoutParams historyParams;
+
+    private LinearLayout subtitleCard;
+    private LinearLayout subtitleHeader;
+    private TextView subtitleLockBtn;
+    private MaxHeightScrollView subtitleScroll;
     private TextView subtitleView;
     private WindowManager.LayoutParams subtitleParams;
 
     private volatile boolean paused = false;
     private volatile boolean busy = false;
     private volatile boolean forceNext = false;
+    private volatile boolean inTargetApp = true;
+    private volatile String lastForegroundPkg = "";
     private volatile String lastEnglish = "";
     private volatile String lastTranslated = "";
     private byte[] lastGrid;
+    private int hotZoneFastStreak = 0;
     private long lastHideAt = 0;
+    private long lastIdleCheckAt = 0;
+    private long lastFgCheckAt = 0;
 
     private final Runnable pollTask = new Runnable() {
         @Override public void run() {
             if (!running) return;
+            long now = SystemClock.uptimeMillis();
+            if (now - lastFgCheckAt >= 1200L) {
+                lastFgCheckAt = now;
+                updateWhitelistGate();
+            }
+            if (!inTargetApp) {
+                main.postDelayed(this, 1000L);
+                return;
+            }
             if (!paused && !busy) {
                 captureAndTranslate(forceNext);
                 forceNext = false;
+                if (now - lastIdleCheckAt >= 15_000L) {
+                    lastIdleCheckAt = now;
+                    worker.execute(() -> {
+                        if (localLlm != null) localLlm.releaseIfIdle(QWEN_IDLE_RELEASE_MS);
+                    });
+                }
             }
-            if (subtitleView != null && subtitleView.getVisibility() == View.VISIBLE
-                    && lastHideAt > 0 && SystemClock.uptimeMillis() > lastHideAt) {
-                subtitleView.setVisibility(View.GONE);
+            if (subtitleCard != null && subtitleCard.getVisibility() == View.VISIBLE
+                    && lastHideAt > 0 && now > lastHideAt) {
+                subtitleCard.setVisibility(View.GONE);
             }
-            main.postDelayed(this, 650L);
+            main.postDelayed(this, 700L);
         }
     };
 
@@ -105,16 +183,20 @@ public final class ScreenTrService extends Service {
         mlKit = new MlKitTranslator();
         localLlm = new LocalLlmTranslator(this);
         online = new OnlineTranslator();
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        screenW = dm.widthPixels;
-        screenH = dm.heightPixels;
-        screenDpi = dm.densityDpi;
+        refreshDisplayMetrics();
         createNotificationChannel();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || ACTION_STOP.equals(intent.getAction())) {
             stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_APPLY_SETTINGS.equals(intent.getAction())) {
+            if (running) {
+                applySubtitleLayout(null);
+                updateWhitelistGate();
+            }
             return START_NOT_STICKY;
         }
         int code = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
@@ -143,30 +225,183 @@ public final class ScreenTrService extends Service {
             }
         }, main);
 
-        imageReader = ImageReader.newInstance(screenW, screenH, PixelFormat.RGBA_8888, 2);
-        virtualDisplay = projection.createVirtualDisplay(
-            "xc-gametr-capture",
-            screenW, screenH, screenDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader.getSurface(), null, main
-        );
-
+        refreshDisplayMetrics();
+        rebuildVirtualDisplay();
         setupOverlays();
+
         running = true;
         paused = false;
         forceNext = true;
-        liveStatus = "翻译运行中（点击悬浮球可立即重扫）";
+        lastGrid = null;
+        hotZoneFastStreak = 0;
+        lastForegroundPkg = "";
+        updateWhitelistGate();
+        if (inTargetApp) {
+            liveStatus = "翻译运行中（点悬浮球展开快捷菜单）";
+        }
         main.removeCallbacks(pollTask);
-        main.postDelayed(pollTask, 400L);
+        main.postDelayed(pollTask, 450L);
         return START_NOT_STICKY;
     }
 
-    private void setupOverlays() {
-        int type = Build.VERSION.SDK_INT >= 26
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (!running) return;
+        int oldW = screenW;
+        int oldH = screenH;
+        refreshDisplayMetrics();
+        if (screenW != oldW || screenH != oldH) {
+            lastGrid = null;
+            hotZoneFastStreak = 0;
+            rebuildVirtualDisplay();
+            if (subtitleCard != null && subtitleParams != null) {
+                subtitleParams.width = Math.round(screenW * 0.90f);
+                applySubtitleLayout(null);
+            }
+            if (orbView != null && orbParams != null) {
+                orbParams.x = Math.min(orbParams.x, Math.max(0, screenW - orbParams.width));
+                orbParams.y = Math.min(orbParams.y, Math.max(60, screenH - orbParams.height - 60));
+                try { wm.updateViewLayout(orbView, orbParams); } catch (Exception ignored) { }
+            }
+            hideOrbMenu();
+            forceNext = true;
+        }
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && localLlm != null) {
+            worker.execute(() -> localLlm.close());
+        }
+    }
+
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        if (localLlm != null) {
+            worker.execute(() -> localLlm.close());
+        }
+    }
+
+    private void refreshDisplayMetrics() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        screenW = Math.max(320, dm.widthPixels);
+        screenH = Math.max(320, dm.heightPixels);
+        screenDpi = Math.max(120, dm.densityDpi);
+        density = Math.max(1f, dm.density);
+        int maxDim = Math.max(screenW, screenH);
+        float scale = maxDim > MAX_CAPTURE_DIM ? (MAX_CAPTURE_DIM / (float) maxDim) : 1f;
+        capW = Math.max(240, (Math.round(screenW * scale) / 2) * 2);
+        capH = Math.max(240, (Math.round(screenH * scale) / 2) * 2);
+        capDpi = Math.max(120, Math.round(screenDpi * scale));
+    }
+
+    private void rebuildVirtualDisplay() {
+        if (projection == null) return;
+        if (virtualDisplay != null) {
+            try { virtualDisplay.release(); } catch (Exception ignored) { }
+            virtualDisplay = null;
+        }
+        if (imageReader != null) {
+            try { imageReader.close(); } catch (Exception ignored) { }
+            imageReader = null;
+        }
+        imageReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
+        virtualDisplay = projection.createVirtualDisplay(
+            "xc-gametr-capture",
+            capW, capH, capDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader.getSurface(), null, main
+        );
+    }
+
+    private String activePkgKey() {
+        return (lastForegroundPkg == null || lastForegroundPkg.isEmpty()) ? "_global" : lastForegroundPkg;
+    }
+
+    private synchronized GameTrHotZone hotZoneFor(String pkgKey) {
+        GameTrHotZone hz = hotZones.get(pkgKey);
+        if (hz == null) {
+            hz = new GameTrHotZone(settings.hotZoneForPkg(pkgKey));
+            hotZones.put(pkgKey, hz);
+        }
+        return hz;
+    }
+
+    private void updateWhitelistGate() {
+        Set<String> wl = settings.whitelistPackages();
+        String fg = detectForegroundPackage();
+        if (fg != null && !fg.isEmpty()) {
+            lastForegroundPkg = fg;
+        }
+        boolean targetNow = wl.isEmpty() || (!lastForegroundPkg.isEmpty() && wl.contains(lastForegroundPkg));
+        if (targetNow == inTargetApp) return;
+        inTargetApp = targetNow;
+        if (inTargetApp) {
+            if (orbView != null) orbView.setVisibility(View.VISIBLE);
+            lastGrid = null;
+            hotZoneFastStreak = 0;
+            forceNext = true;
+            liveStatus = "已进入目标应用，翻译运行中";
+        } else {
+            if (orbView != null) orbView.setVisibility(View.GONE);
+            if (subtitleCard != null) subtitleCard.setVisibility(View.GONE);
+            hideOrbMenu();
+            hideHistoryPanel();
+            lastGrid = null;
+            liveStatus = "待机中（等待进入白名单应用）";
+            if (localLlm != null) {
+                worker.execute(() -> localLlm.close());
+            }
+        }
+    }
+
+    private String detectForegroundPackage() {
+        try {
+            UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm == null) return lastForegroundPkg;
+            long now = System.currentTimeMillis();
+            UsageEvents events = usm.queryEvents(now - 60_000L, now);
+            String latest = "";
+            if (events != null) {
+                UsageEvents.Event ev = new UsageEvents.Event();
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(ev);
+                    int type = ev.getEventType();
+                    if (type == UsageEvents.Event.MOVE_TO_FOREGROUND || type == 1) {
+                        if (ev.getPackageName() != null && !ev.getPackageName().isEmpty()) {
+                            latest = ev.getPackageName();
+                        }
+                    }
+                }
+            }
+            if (!latest.isEmpty()) return latest;
+            if (!lastForegroundPkg.isEmpty()) return lastForegroundPkg;
+            List<UsageStats> stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - 3600_000L, now);
+            if (stats != null) {
+                long bestTime = 0L;
+                for (UsageStats s : stats) {
+                    if (s != null && s.getLastTimeUsed() > bestTime && s.getPackageName() != null) {
+                        bestTime = s.getLastTimeUsed();
+                        latest = s.getPackageName();
+                    }
+                }
+            }
+            return latest;
+        } catch (Exception ignored) {
+            return lastForegroundPkg;
+        }
+    }
+
+    private int overlayWindowType() {
+        return Build.VERSION.SDK_INT >= 26
             ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             : WindowManager.LayoutParams.TYPE_PHONE;
+    }
 
-        // 1. Draggable mini orb (TR)
+    private void setupOverlays() {
+        int type = overlayWindowType();
+
+        // 1. Draggable mini orb (TR) — tap opens quick menu, long-press pauses/resumes
         orbView = new TextView(this);
         orbView.setText("TR");
         orbView.setTextColor(Color.WHITE);
@@ -175,17 +410,17 @@ public final class ScreenTrService extends Service {
         GradientDrawable orbBg = new GradientDrawable();
         orbBg.setShape(GradientDrawable.OVAL);
         orbBg.setColor(0xCC2563EB);
-        orbBg.setStroke(2, 0x99FFFFFF);
+        orbBg.setStroke(2, 0xAAFFFFFF);
         orbView.setBackground(orbBg);
 
-        int orbSize = Math.round(44 * getResources().getDisplayMetrics().density);
+        int orbSize = Math.round(44 * density);
         orbParams = new WindowManager.LayoutParams(
             orbSize, orbSize, type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         );
         orbParams.gravity = Gravity.TOP | Gravity.END;
-        orbParams.x = 18;
+        orbParams.x = Math.round(12 * density);
         orbParams.y = screenH / 3;
 
         orbView.setOnTouchListener(new View.OnTouchListener() {
@@ -208,6 +443,7 @@ public final class ScreenTrService extends Service {
                         int dx = Math.round(downX - e.getRawX());
                         int dy = Math.round(e.getRawY() - downY);
                         if (Math.abs(dx) > 8 || Math.abs(dy) > 8) moved = true;
+                        if (moved) hideOrbMenu();
                         orbParams.x = Math.max(0, Math.min(screenW - orbSize, startX + dx));
                         orbParams.y = Math.max(60, Math.min(screenH - orbSize - 60, startY + dy));
                         wm.updateViewLayout(orbView, orbParams);
@@ -215,16 +451,9 @@ public final class ScreenTrService extends Service {
                     case MotionEvent.ACTION_UP:
                         if (!moved) {
                             if (SystemClock.uptimeMillis() - downAt >= 500) {
-                                paused = !paused;
-                                orbView.setText(paused ? "停" : "TR");
-                                ((GradientDrawable) orbView.getBackground()).setColor(paused ? 0xCC64748B : 0xCC2563EB);
-                                liveStatus = paused ? "已暂停（长按悬浮球恢复）" : "翻译运行中";
+                                togglePause();
                             } else {
-                                paused = false;
-                                orbView.setText("TR");
-                                ((GradientDrawable) orbView.getBackground()).setColor(0xCC2563EB);
-                                lastGrid = null;
-                                forceNext = true;
+                                toggleOrbMenu();
                             }
                         }
                         return true;
@@ -235,17 +464,60 @@ public final class ScreenTrService extends Service {
         });
         wm.addView(orbView, orbParams);
 
-        // 2. Auto-avoiding semi-transparent subtitle bar (tap to cloud-refine!)
+        // 2. Subtitle card: separate top drag handle + action chips, and scrollable text body (zero gesture conflict!)
+        subtitleCard = new LinearLayout(this);
+        subtitleCard.setOrientation(LinearLayout.VERTICAL);
+        subtitleCard.setVisibility(View.GONE);
+
+        subtitleHeader = new LinearLayout(this);
+        subtitleHeader.setOrientation(LinearLayout.HORIZONTAL);
+        subtitleHeader.setGravity(Gravity.CENTER_VERTICAL);
+        int hPad = Math.round(10 * density);
+        int vPad = Math.round(4 * density);
+        subtitleHeader.setPadding(hPad, vPad, hPad, vPad);
+
+        TextView dragHandle = new TextView(this);
+        dragHandle.setText("━━ 拖动调位置");
+        dragHandle.setTextColor(0x99CBD5E1);
+        dragHandle.setTextSize(11f);
+        dragHandle.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        dragHandle.setPadding(0, Math.round(2 * density), 0, Math.round(2 * density));
+        subtitleHeader.addView(dragHandle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView refineBtn = makeHeaderChip("精翻", 0x5538BDF8);
+        refineBtn.setOnClickListener(v -> triggerCloudRefine());
+        subtitleHeader.addView(refineBtn);
+
+        subtitleLockBtn = makeHeaderChip("锁", 0x4464748B);
+        subtitleLockBtn.setOnClickListener(v -> {
+            settings.setSubtitleLocked(true);
+            applySubtitleLayout(null);
+            liveStatus = "字幕已锁定穿透（点悬浮球可解锁）";
+        });
+        subtitleHeader.addView(subtitleLockBtn);
+
+        TextView closeBtn = makeHeaderChip("×", 0x44EF4444);
+        closeBtn.setOnClickListener(v -> subtitleCard.setVisibility(View.GONE));
+        subtitleHeader.addView(closeBtn);
+
+        subtitleCard.addView(subtitleHeader, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        subtitleScroll = new MaxHeightScrollView(this);
+        subtitleScroll.setFillViewport(false);
+        subtitleScroll.setVerticalScrollBarEnabled(true);
+
         subtitleView = new TextView(this);
         subtitleView.setTextColor(0xFFF8FAFC);
-        subtitleView.setTextSize(15f);
-        subtitleView.setPadding(28, 18, 28, 18);
-        GradientDrawable subBg = new GradientDrawable();
-        subBg.setCornerRadius(24f);
-        subBg.setColor(0xD80F172A);
-        subBg.setStroke(2, 0x4438BDF8);
-        subtitleView.setBackground(subBg);
-        subtitleView.setVisibility(View.GONE);
+        subtitleView.setLineSpacing(Math.round(2 * density), 1.05f);
+        int textPadH = Math.round(14 * density);
+        int textPadB = Math.round(10 * density);
+        subtitleView.setPadding(textPadH, Math.round(4 * density), textPadH, textPadB);
+        subtitleScroll.addView(subtitleView, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        subtitleCard.addView(subtitleScroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         subtitleParams = new WindowManager.LayoutParams(
             Math.round(screenW * 0.90f),
@@ -255,27 +527,418 @@ public final class ScreenTrService extends Service {
             PixelFormat.TRANSLUCENT
         );
         subtitleParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        subtitleParams.y = 84;
-        subtitleView.setOnClickListener(v -> triggerCloudRefine());
-        wm.addView(subtitleView, subtitleParams);
+        subtitleParams.y = Math.round(52 * density);
+
+        // Attach vertical drag ONLY to the top drag handle — scrolling the body is completely unobstructed!
+        dragHandle.setOnTouchListener(new View.OnTouchListener() {
+            float downY;
+            int startTopY;
+            boolean dragging;
+
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downY = e.getRawY();
+                        int[] loc = new int[2];
+                        subtitleCard.getLocationOnScreen(loc);
+                        startTopY = loc[1];
+                        dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        int dy = Math.round(e.getRawY() - downY);
+                        if (Math.abs(dy) > Math.round(4 * density)) dragging = true;
+                        if (dragging) {
+                            int minY = Math.round(screenH * 0.05f);
+                            int maxY = Math.max(minY + 20, Math.round(screenH * 0.90f));
+                            int newY = Math.max(minY, Math.min(maxY, startTopY + dy));
+                            subtitleParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                            subtitleParams.y = newY;
+                            try { wm.updateViewLayout(subtitleCard, subtitleParams); } catch (Exception ignored) { }
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (dragging) {
+                            int pct = Math.round((subtitleParams.y * 100f) / Math.max(1, screenH));
+                            settings.setSubtitlePosition(TrSettings.POS_CUSTOM);
+                            settings.setSubtitleYPercent(pct);
+                            liveStatus = "已固定字幕位置（距顶 " + settings.subtitleYPercent() + "%）";
+                        }
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
+
+        wm.addView(subtitleCard, subtitleParams);
+        applySubtitleLayout(null);
     }
 
-    private List<Rect> collectOverlayMasks() {
+    private TextView makeHeaderChip(String label, int bgColor) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(0xFFF1F5F9);
+        tv.setTextSize(11f);
+        tv.setGravity(Gravity.CENTER);
+        int ph = Math.round(8 * density);
+        int pv = Math.round(2 * density);
+        tv.setPadding(ph, pv, ph, pv);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(10f * density);
+        bg.setColor(bgColor);
+        tv.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = Math.round(6 * density);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private void togglePause() {
+        paused = !paused;
+        if (orbView != null) {
+            orbView.setText(paused ? "停" : "TR");
+            ((GradientDrawable) orbView.getBackground()).setColor(paused ? 0xCC64748B : 0xCC2563EB);
+        }
+        liveStatus = paused ? "已暂停（点击悬浮球恢复）" : "翻译运行中";
+    }
+
+    private void toggleOrbMenu() {
+        if (orbMenuView != null) {
+            hideOrbMenu();
+            return;
+        }
+        int type = overlayWindowType();
+        orbMenuView = new LinearLayout(this);
+        orbMenuView.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(8 * density);
+        orbMenuView.setPadding(pad, pad, pad, pad);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(14f * density);
+        bg.setColor(0xEE0F172A);
+        bg.setStroke(Math.max(2, Math.round(1.2f * density)), 0x6638BDF8);
+        orbMenuView.setBackground(bg);
+
+        addOrbMenuItem("立即重扫当前画面", () -> {
+            paused = false;
+            if (orbView != null) {
+                orbView.setText("TR");
+                ((GradientDrawable) orbView.getBackground()).setColor(0xCC2563EB);
+            }
+            lastGrid = null;
+            forceNext = true;
+            hideOrbMenu();
+        });
+        addOrbMenuItem("历史译文 (" + history.size() + ")", () -> {
+            hideOrbMenu();
+            showHistoryPanel();
+        });
+        addOrbMenuItem("切换引擎：" + engineShortName(settings.engine()), () -> {
+            String cur = settings.engine();
+            String next = TrSettings.ENGINE_MLKIT.equals(cur) ? TrSettings.ENGINE_QWEN
+                : (TrSettings.ENGINE_QWEN.equals(cur) ? TrSettings.ENGINE_ONLINE : TrSettings.ENGINE_MLKIT);
+            settings.setEngine(next);
+            liveStatus = "已切换引擎：" + engineShortName(next);
+            lastGrid = null;
+            forceNext = true;
+            hideOrbMenu();
+        });
+        addOrbMenuItem(settings.subtitleLocked() ? "解锁字幕（允许拖动）" : "锁定字幕（防误触穿透）", () -> {
+            settings.setSubtitleLocked(!settings.subtitleLocked());
+            applySubtitleLayout(null);
+            liveStatus = settings.subtitleLocked() ? "字幕已锁定穿透" : "字幕已解锁";
+            hideOrbMenu();
+        });
+        addOrbMenuItem(paused ? "继续翻译" : "暂停翻译", () -> {
+            togglePause();
+            hideOrbMenu();
+        });
+        addOrbMenuItem("重置本应用热点区", () -> {
+            String pkg = activePkgKey();
+            hotZoneFor(pkg).reset();
+            settings.setHotZoneForPkg(pkg, "");
+            hotZoneFastStreak = 0;
+            lastGrid = null;
+            forceNext = true;
+            liveStatus = "已重置热点区，将重新学习文字范围";
+            hideOrbMenu();
+        });
+
+        orbMenuParams = new WindowManager.LayoutParams(
+            Math.round(176 * density),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        );
+        orbMenuParams.gravity = Gravity.TOP | Gravity.END;
+        orbMenuParams.x = orbParams.x + orbParams.width + Math.round(8 * density);
+        orbMenuParams.y = Math.max(Math.round(48 * density), Math.min(screenH - Math.round(280 * density), orbParams.y));
+        try { wm.addView(orbMenuView, orbMenuParams); } catch (Exception ignored) { orbMenuView = null; }
+    }
+
+    private void addOrbMenuItem(String text, Runnable action) {
+        TextView item = new TextView(this);
+        item.setText(text);
+        item.setTextColor(0xFFF1F5F9);
+        item.setTextSize(13f);
+        int ph = Math.round(10 * density);
+        int pv = Math.round(8 * density);
+        item.setPadding(ph, pv, ph, pv);
+        item.setOnClickListener(v -> action.run());
+        orbMenuView.addView(item, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void hideOrbMenu() {
+        if (orbMenuView != null) {
+            try { wm.removeView(orbMenuView); } catch (Exception ignored) { }
+            orbMenuView = null;
+        }
+    }
+
+    private void showHistoryPanel() {
+        hideHistoryPanel();
+        int type = overlayWindowType();
+        historyPanel = new LinearLayout(this);
+        historyPanel.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(14 * density);
+        historyPanel.setPadding(pad, pad, pad, pad);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(16f * density);
+        bg.setColor(0xF00B1220);
+        bg.setStroke(Math.max(2, Math.round(1.2f * density)), 0x7738BDF8);
+        historyPanel.setBackground(bg);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("最近译文记录（最多 " + MAX_HISTORY + " 条）");
+        title.setTextColor(0xFF38BDF8);
+        title.setTextSize(14f);
+        top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView clearBtn = makeHeaderChip("清空", 0x55475569);
+        clearBtn.setOnClickListener(v -> {
+            synchronized (history) { history.clear(); }
+            refreshHistoryText();
+        });
+        top.addView(clearBtn);
+
+        TextView closeBtn = makeHeaderChip("关闭", 0x66EF4444);
+        closeBtn.setOnClickListener(v -> hideHistoryPanel());
+        top.addView(closeBtn);
+        historyPanel.addView(top);
+
+        MaxHeightScrollView sv = new MaxHeightScrollView(this);
+        sv.setMaxHeightPx(Math.round(screenH * 0.55f));
+        historyBodyView = new TextView(this);
+        historyBodyView.setTextColor(0xFFE2E8F0);
+        historyBodyView.setTextSize(13f);
+        historyBodyView.setPadding(0, Math.round(10 * density), 0, Math.round(4 * density));
+        sv.addView(historyBodyView, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        historyPanel.addView(sv);
+
+        refreshHistoryText();
+
+        historyParams = new WindowManager.LayoutParams(
+            Math.round(screenW * 0.88f),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        );
+        historyParams.gravity = Gravity.CENTER;
+        try { wm.addView(historyPanel, historyParams); } catch (Exception ignored) { historyPanel = null; }
+    }
+
+    private void refreshHistoryText() {
+        if (historyBodyView == null) return;
+        StringBuilder sb = new StringBuilder();
+        synchronized (history) {
+            if (history.isEmpty()) {
+                sb.append("暂无译文记录，进入游戏触发翻译后会自动保存在这里。");
+            } else {
+                for (HistoryItem it : history) {
+                    if (sb.length() > 0) sb.append("\n\n");
+                    sb.append("[").append(it.time).append(" · ").append(it.tag).append("]\n");
+                    sb.append(it.zh);
+                    if (it.en != null && !it.en.isEmpty()) {
+                        sb.append("\n原文：").append(it.en);
+                    }
+                }
+            }
+        }
+        historyBodyView.setText(sb.toString());
+    }
+
+    private void hideHistoryPanel() {
+        if (historyPanel != null) {
+            try { wm.removeView(historyPanel); } catch (Exception ignored) { }
+            historyPanel = null;
+            historyBodyView = null;
+        }
+    }
+
+    private void recordHistory(String tag, String zh, String en) {
+        String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        synchronized (history) {
+            if (!history.isEmpty() && zh.equals(history.peekFirst().zh)) return;
+            history.addFirst(new HistoryItem(time, tag, zh, en));
+            while (history.size() > MAX_HISTORY) history.removeLast();
+        }
+    }
+
+    private static String engineShortName(String engine) {
+        if (TrSettings.ENGINE_QWEN.equals(engine)) return "Qwen低内存";
+        if (TrSettings.ENGINE_ONLINE.equals(engine)) return "在线云端";
+        return "MLKit极速";
+    }
+
+    private void applySubtitleLayout(Rect ocrBoundsCap) {
+        main.post(() -> {
+            if (subtitleCard == null || subtitleParams == null || !running) return;
+            subtitleScroll.setMaxHeightPx(Math.round(settings.subtitleMaxHeightDp() * density));
+            subtitleView.setTextSize(settings.subtitleTextSizeSp());
+
+            int alpha = Math.round((settings.subtitleBgAlphaPercent() / 100f) * 255f);
+            int bgColor = (Math.max(60, Math.min(255, alpha)) << 24) | 0x000F172A;
+            GradientDrawable cardBg = new GradientDrawable();
+            cardBg.setCornerRadius(14f * density);
+            cardBg.setColor(bgColor);
+            cardBg.setStroke(Math.max(2, Math.round(1.1f * density)), 0x5538BDF8);
+            subtitleCard.setBackground(cardBg);
+
+            boolean locked = settings.subtitleLocked();
+            subtitleHeader.setVisibility(locked ? View.GONE : View.VISIBLE);
+            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            if (locked) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            subtitleParams.flags = flags;
+
+            String pos = settings.subtitlePosition();
+            int gravity;
+            int y;
+            if (TrSettings.POS_CUSTOM.equals(pos)) {
+                gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                y = Math.round(screenH * (settings.subtitleYPercent() / 100f));
+            } else if (TrSettings.POS_TOP.equals(pos)) {
+                gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                y = Math.round(44 * density);
+            } else if (TrSettings.POS_BOTTOM.equals(pos)) {
+                gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                y = Math.round(52 * density);
+            } else {
+                boolean textInBottom = ocrBoundsCap != null && !ocrBoundsCap.isEmpty() && ocrBoundsCap.centerY() > capH / 2;
+                gravity = (textInBottom ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
+                y = Math.round((textInBottom ? 44 : 52) * density);
+            }
+            subtitleParams.gravity = gravity;
+            subtitleParams.y = y;
+            subtitleParams.width = Math.round(screenW * 0.90f);
+            try {
+                wm.updateViewLayout(subtitleCard, subtitleParams);
+                subtitleCard.requestLayout();
+            } catch (Exception ignored) { }
+        });
+    }
+
+    private List<Rect> collectCaptureMasks() {
         List<Rect> masks = new ArrayList<>();
-        int[] loc = new int[2];
-        if (orbView != null && orbView.getVisibility() == View.VISIBLE) {
-            orbView.getLocationOnScreen(loc);
-            masks.add(new Rect(loc[0] - 6, loc[1] - 6, loc[0] + orbView.getWidth() + 6, loc[1] + orbView.getHeight() + 6));
-        }
-        if (subtitleView != null && subtitleView.getVisibility() == View.VISIBLE) {
-            subtitleView.getLocationOnScreen(loc);
-            masks.add(new Rect(loc[0] - 8, loc[1] - 8, loc[0] + subtitleView.getWidth() + 8, loc[1] + subtitleView.getHeight() + 8));
-        }
+        float sx = capW / (float) Math.max(1, screenW);
+        float sy = capH / (float) Math.max(1, screenH);
+        addViewMask(masks, orbView, sx, sy, 8);
+        addViewMask(masks, subtitleCard, sx, sy, 10);
+        addViewMask(masks, orbMenuView, sx, sy, 8);
+        addViewMask(masks, historyPanel, sx, sy, 8);
         return masks;
+    }
+
+    private static void addViewMask(List<Rect> masks, View v, float sx, float sy, int pad) {
+        if (v == null || v.getVisibility() != View.VISIBLE || v.getWidth() <= 0 || v.getHeight() <= 0) return;
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        masks.add(new Rect(
+            Math.round((loc[0] - pad) * sx),
+            Math.round((loc[1] - pad) * sy),
+            Math.round((loc[0] + v.getWidth() + pad) * sx),
+            Math.round((loc[1] + v.getHeight() + pad) * sy)
+        ));
+    }
+
+    private GameTrOcr.Scan runAdaptiveOcr(Bitmap frameBitmap, List<Rect> masks, boolean forced, String pkgKey) throws Exception {
+        GameTrHotZone hz = hotZoneFor(pkgKey);
+        boolean tryHotZone = settings.adaptiveHotZone() && !forced && hz.hasActiveZone() && (hotZoneFastStreak % 5 != 4);
+        if (tryHotZone) {
+            GameTrHotZone.NormRect nr = hz.activeZone();
+            if (nr != null) {
+                int w = frameBitmap.getWidth();
+                int h = frameBitmap.getHeight();
+                int cx = Math.max(0, Math.min(w - 2, Math.round(nr.left * w)));
+                int cy = Math.max(0, Math.min(h - 2, Math.round(nr.top * h)));
+                int cw = Math.max(16, Math.min(w - cx, Math.round(nr.width() * w)));
+                int ch = Math.max(16, Math.min(h - cy, Math.round(nr.height() * h)));
+                Bitmap crop = Bitmap.createBitmap(frameBitmap, cx, cy, cw, ch);
+                try {
+                    List<Rect> localMasks = new ArrayList<>();
+                    for (Rect r : masks) {
+                        Rect shifted = new Rect(r.left - cx, r.top - cy, r.right - cx, r.bottom - cy);
+                        if (shifted.intersect(0, 0, cw, ch)) localMasks.add(shifted);
+                    }
+                    GameTrOcr.Scan fastScan = GameTrOcr.scanBitmap(crop, localMasks);
+                    if (fastScan.text != null && !fastScan.text.isEmpty()) {
+                        fastScan.bounds.offset(cx, cy);
+                        hotZoneFastStreak++;
+                        return fastScan;
+                    }
+                } finally {
+                    crop.recycle();
+                }
+            }
+        }
+        // Full-frame OCR (either initial learning, periodic sanity check, or hot-zone miss fallback)
+        hotZoneFastStreak = 0;
+        GameTrOcr.Scan fullScan = GameTrOcr.scanBitmap(frameBitmap, masks);
+        if (settings.adaptiveHotZone() && fullScan.text != null && !fullScan.text.isEmpty() && !fullScan.bounds.isEmpty()) {
+            learnHotZoneFromHit(frameBitmap, fullScan.bounds, hz, pkgKey);
+        }
+        return fullScan;
+    }
+
+    private void learnHotZoneFromHit(Bitmap frameBitmap, Rect bounds, GameTrHotZone hz, String pkgKey) {
+        int fw = frameBitmap.getWidth();
+        int fh = frameBitmap.getHeight();
+        int left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom;
+        // Try lightweight 1-2 ms color-block expansion on a tiny 96x54 thumbnail to snap to dialogue boxes.
+        int sw = 96;
+        int sh = Math.max(32, Math.round((fh * (float) sw) / Math.max(1, fw)));
+        Bitmap tiny = Bitmap.createScaledBitmap(frameBitmap, sw, sh, false);
+        try {
+            int[] px = new int[sw * sh];
+            tiny.getPixels(px, 0, sw, 0, 0, sw, sh);
+            int[] exp = GameTrHotZone.expandToColorBlock(
+                px, sw, sh,
+                Math.round(left * (sw / (float) fw)),
+                Math.round(top * (sh / (float) fh)),
+                Math.round(right * (sw / (float) fw)),
+                Math.round(bottom * (sh / (float) fh))
+            );
+            left = Math.round(exp[0] * (fw / (float) sw));
+            top = Math.round(exp[1] * (fh / (float) sh));
+            right = Math.round(exp[2] * (fw / (float) sw));
+            bottom = Math.round(exp[3] * (fh / (float) sh));
+        } catch (Exception ignored) {
+        } finally {
+            if (tiny != frameBitmap) tiny.recycle();
+        }
+        hz.recordHit(left, top, right, bottom, fw, fh);
+        settings.setHotZoneForPkg(pkgKey, hz.serialize());
     }
 
     private void captureAndTranslate(boolean forced) {
         if (imageReader == null) return;
+        final List<Rect> masks = collectCaptureMasks();
         Image img = null;
         Bitmap bmp = null;
         try {
@@ -288,7 +951,7 @@ public final class ScreenTrService extends Service {
             int w = img.getWidth();
             int h = img.getHeight();
 
-            byte[] grid = sampleGrid(buf, w, h, rowStride, pixelStride);
+            byte[] grid = sampleMaskedGrid(buf, w, h, rowStride, pixelStride, masks);
             if (!forced && !gridChanged(lastGrid, grid)) {
                 return;
             }
@@ -308,17 +971,20 @@ public final class ScreenTrService extends Service {
         }
 
         final Bitmap frameBitmap = bmp;
-        final List<Rect> masks = collectOverlayMasks();
+        final String pkgKey = activePkgKey();
+        final int seq = reqSeq.incrementAndGet();
         busy = true;
         worker.execute(() -> {
             long started = SystemClock.uptimeMillis();
             try {
-                GameTrOcr.Scan scan = GameTrOcr.scanBitmap(frameBitmap, masks);
+                GameTrOcr.Scan scan = runAdaptiveOcr(frameBitmap, masks, forced, pkgKey);
                 String english = GameTrOfflineText.fixOcrNoise(scan.text);
                 if (english.isEmpty()) {
                     return;
                 }
-                if (!forced && GameTrOfflineText.safeMatch(english, lastEnglish)) {
+                if (!forced && (GameTrOfflineText.safeMatch(english, lastEnglish)
+                        || GameTrOfflineText.isNearDuplicate(english, lastEnglish))) {
+                    lastHideAt = SystemClock.uptimeMillis() + 9000L;
                     return;
                 }
                 String engine = settings.engine();
@@ -328,21 +994,37 @@ public final class ScreenTrService extends Service {
                 boolean hitCache = cached != null;
                 if (hitCache) {
                     translated = cached;
-                } else if (TrSettings.ENGINE_QWEN.equals(engine)) {
-                    translated = localLlm.translate(english, settings.customModelPath(), glossary);
-                } else if (TrSettings.ENGINE_ONLINE.equals(engine)) {
-                    translated = online.translate(english, settings, glossary);
                 } else {
-                    translated = mlKit.translate(english, glossary);
+                    // Two-stage instant preview: show ML Kit draft in ~50ms while Qwen/Online refines!
+                    boolean usePreview = settings.twoStagePreview()
+                        && (TrSettings.ENGINE_QWEN.equals(engine) || TrSettings.ENGINE_ONLINE.equals(engine))
+                        && mlKit != null && mlKit.ready();
+                    if (usePreview) {
+                        try {
+                            String draft = mlKit.translate(english, glossary);
+                            if (draft != null && !draft.isEmpty() && seq == reqSeq.get()) {
+                                showSubtitle(draft + "\n[极速预览 · 精翻中…]", english, scan.bounds, false);
+                            }
+                        } catch (Exception ignored) { }
+                    }
+                    if (TrSettings.ENGINE_QWEN.equals(engine)) {
+                        translated = localLlm.translate(english, settings.customModelPath(), glossary);
+                    } else if (TrSettings.ENGINE_ONLINE.equals(engine)) {
+                        translated = online.translate(english, settings, glossary);
+                    } else {
+                        translated = mlKit.translate(english, glossary);
+                    }
                 }
-                if (translated != null && !translated.isEmpty()) {
+                if (translated != null && !translated.isEmpty() && seq == reqSeq.get()) {
                     if (!hitCache) store.put(engine, english, translated);
                     lastEnglish = english;
                     lastTranslated = translated;
                     long elapsed = SystemClock.uptimeMillis() - started;
-                    String tag = hitCache ? "缓存" : (TrSettings.ENGINE_QWEN.equals(engine) ? "Qwen离线" : (TrSettings.ENGINE_ONLINE.equals(engine) ? "在线" : "MLKit"));
-                    liveStatus = tag + " · " + elapsed + " ms · 缓存 " + store.size() + " 条";
-                    showSubtitle(translated, english, scan.bounds);
+                    String tag = hitCache ? "缓存" : engineShortName(engine);
+                    String zoneTag = (settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "";
+                    liveStatus = tag + zoneTag + " · " + elapsed + " ms · 缓存 " + store.size() + " 条";
+                    recordHistory(tag, translated, english);
+                    showSubtitle(translated, english, scan.bounds, true);
                 }
             } catch (Exception ex) {
                 liveStatus = "翻译异常：" + (ex.getMessage() == null ? "未知错误" : ex.getMessage());
@@ -360,19 +1042,21 @@ public final class ScreenTrService extends Service {
             liveStatus = "未配置在线 API，无法一键精翻";
             return;
         }
+        final int seq = reqSeq.incrementAndGet();
         busy = true;
         liveStatus = "正在云端精翻当前画面…";
         worker.execute(() -> {
             long started = SystemClock.uptimeMillis();
             try {
                 String refined = online.translate(src, settings, settings.glossaryMap());
-                if (refined != null && !refined.isEmpty()) {
+                if (refined != null && !refined.isEmpty() && seq == reqSeq.get()) {
                     store.put(settings.engine(), src, refined);
                     store.put(TrSettings.ENGINE_ONLINE, src, refined);
                     lastTranslated = refined;
                     long ms = SystemClock.uptimeMillis() - started;
                     liveStatus = "云端精翻完成 · " + ms + " ms（已入缓存）";
-                    showSubtitle(refined, src, new Rect());
+                    recordHistory("云端精翻", refined, src);
+                    showSubtitle(refined, src, new Rect(), true);
                 }
             } catch (Exception ex) {
                 liveStatus = "云端精翻失败：" + (ex.getMessage() == null ? "网络超时" : ex.getMessage());
@@ -382,40 +1066,39 @@ public final class ScreenTrService extends Service {
         });
     }
 
-    private void showSubtitle(String zh, String en, Rect ocrBounds) {
+    private void showSubtitle(String zh, String en, Rect ocrBoundsCap, boolean resetScroll) {
         main.post(() -> {
-            if (subtitleView == null || !running) return;
-            String pos = settings.subtitlePosition();
-            int gravity;
-            if (TrSettings.POS_TOP.equals(pos)) {
-                gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            } else if (TrSettings.POS_BOTTOM.equals(pos)) {
-                gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            } else {
-                // Auto-avoid: if game text is in bottom half, show bar on top; else on bottom.
-                boolean textInBottom = ocrBounds != null && !ocrBounds.isEmpty() && ocrBounds.centerY() > screenH / 2;
-                gravity = (textInBottom ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
-            }
-            if (subtitleParams.gravity != gravity) {
-                subtitleParams.gravity = gravity;
-                wm.updateViewLayout(subtitleView, subtitleParams);
-            }
+            if (subtitleCard == null || subtitleView == null || !running || !inTargetApp) return;
+            applySubtitleLayout(ocrBoundsCap);
             String display = settings.showSource() ? (zh + "\n原文 · " + en) : zh;
             subtitleView.setText(display);
-            subtitleView.setVisibility(View.VISIBLE);
-            lastHideAt = SystemClock.uptimeMillis() + 5500L;
+            if (resetScroll) subtitleScroll.scrollTo(0, 0);
+            subtitleCard.setVisibility(View.VISIBLE);
+            lastHideAt = SystemClock.uptimeMillis() + 9500L;
         });
     }
 
-    private static byte[] sampleGrid(ByteBuffer buf, int w, int h, int rowStride, int pixelStride) {
+    /** Samples luma grid while masking top status bar (4.5%), bottom nav bar (4%), and overlay rects. */
+    private static byte[] sampleMaskedGrid(
+            ByteBuffer buf, int w, int h, int rowStride, int pixelStride, List<Rect> masks) {
         final int cols = 32, rows = 48;
         byte[] grid = new byte[cols * rows];
         int base = buf.position();
+        int topCut = Math.round(h * 0.045f);
+        int bottomCut = Math.round(h * 0.96f);
         for (int r = 0; r < rows; r++) {
             int py = Math.min(h - 1, (r * h) / rows);
+            if (py < topCut || py > bottomCut) {
+                for (int c = 0; c < cols; c++) grid[r * cols + c] = -1;
+                continue;
+            }
             int rowBase = base + py * rowStride;
             for (int c = 0; c < cols; c++) {
                 int px = Math.min(w - 1, (c * w) / cols);
+                if (isMasked(px, py, masks)) {
+                    grid[r * cols + c] = -1;
+                    continue;
+                }
                 int off = rowBase + px * pixelStride;
                 int red = buf.get(off) & 255;
                 int green = buf.get(off + 1) & 255;
@@ -426,13 +1109,22 @@ public final class ScreenTrService extends Service {
         return grid;
     }
 
+    private static boolean isMasked(int x, int y, List<Rect> masks) {
+        if (masks == null) return false;
+        for (Rect r : masks) {
+            if (r != null && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+        }
+        return false;
+    }
+
     private static boolean gridChanged(byte[] prev, byte[] curr) {
         if (prev == null || curr == null || prev.length != curr.length) return true;
         int diff = 0;
         for (int i = 0; i < curr.length; i++) {
-            if (Math.abs(prev[i] - curr[i]) >= 2) {
+            if (prev[i] == -1 || curr[i] == -1) continue;
+            if (Math.abs(prev[i] - curr[i]) >= 3) {
                 diff++;
-                if (diff >= 5) return true;
+                if (diff >= 8) return true;
             }
         }
         return false;
@@ -453,7 +1145,7 @@ public final class ScreenTrService extends Service {
             ? new Notification.Builder(this, CHANNEL_ID)
             : new Notification.Builder(this);
         return b.setContentTitle("X-C GameTR 运行中")
-            .setContentText("悬浮翻译已开启，点击返回设置")
+            .setContentText("悬浮翻译已就绪，点击返回设置")
             .setSmallIcon(android.R.drawable.ic_menu_search)
             .setContentIntent(pi)
             .setOngoing(true)
@@ -466,15 +1158,36 @@ public final class ScreenTrService extends Service {
         if (online != null) online.cancel();
         if (mlKit != null) mlKit.close();
         if (localLlm != null) localLlm.close();
+        if (store != null) store.close();
         if (virtualDisplay != null) virtualDisplay.release();
         if (imageReader != null) imageReader.close();
         if (projection != null) projection.stop();
+        hideOrbMenu();
+        hideHistoryPanel();
         if (orbView != null) { try { wm.removeView(orbView); } catch (Exception ignored) { } }
-        if (subtitleView != null) { try { wm.removeView(subtitleView); } catch (Exception ignored) { } }
+        if (subtitleCard != null) { try { wm.removeView(subtitleCard); } catch (Exception ignored) { } }
         worker.shutdownNow();
         liveStatus = "已停止";
         super.onDestroy();
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
+
+    /** ScrollView capped to a configurable max height so short lines stay compact while long text scrolls. */
+    private static final class MaxHeightScrollView extends ScrollView {
+        private int maxHeightPx = 400;
+
+        MaxHeightScrollView(Context context) {
+            super(context);
+        }
+
+        void setMaxHeightPx(int px) {
+            this.maxHeightPx = Math.max(120, px);
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int capped = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST);
+            super.onMeasure(widthMeasureSpec, capped);
+        }
+    }
 }

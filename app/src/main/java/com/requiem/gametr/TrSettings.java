@@ -2,11 +2,14 @@ package com.requiem.gametr;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
-/** Persistent settings for X-C GameTR standalone translator. */
+/** Persistent settings for X-C GameTR standalone translator (v0.1.2). */
 final class TrSettings {
     static final String ENGINE_QWEN = "qwen";
     static final String ENGINE_MLKIT = "mlkit";
@@ -15,6 +18,7 @@ final class TrSettings {
     static final String POS_AUTO = "auto";
     static final String POS_TOP = "top";
     static final String POS_BOTTOM = "bottom";
+    static final String POS_CUSTOM = "custom";
 
     private static final String PREFS = "xc_gametr_settings";
     private final SharedPreferences prefs;
@@ -31,13 +35,87 @@ final class TrSettings {
 
     void setEngine(String v) { prefs.edit().putString("engine", v).apply(); }
 
+    boolean twoStagePreview() { return prefs.getBoolean("two_stage_preview", true); }
+    void setTwoStagePreview(boolean v) { prefs.edit().putBoolean("two_stage_preview", v).apply(); }
+
+    boolean adaptiveHotZone() { return prefs.getBoolean("adaptive_hotzone", true); }
+    void setAdaptiveHotZone(boolean v) { prefs.edit().putBoolean("adaptive_hotzone", v).apply(); }
+
+    String hotZoneForPkg(String pkg) {
+        String key = "hz_" + (pkg == null || pkg.isEmpty() ? "_global" : pkg);
+        return prefs.getString(key, "");
+    }
+
+    void setHotZoneForPkg(String pkg, String serialized) {
+        String key = "hz_" + (pkg == null || pkg.isEmpty() ? "_global" : pkg);
+        if (serialized == null || serialized.isEmpty()) {
+            prefs.edit().remove(key).apply();
+        } else {
+            prefs.edit().putString(key, serialized).apply();
+        }
+    }
+
+    int learnedHotZoneCount() {
+        int count = 0;
+        for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+            if (e.getKey() != null && e.getKey().startsWith("hz_")
+                    && e.getValue() instanceof String && !((String) e.getValue()).isEmpty()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    void clearAllHotZones() {
+        SharedPreferences.Editor ed = prefs.edit();
+        for (String k : prefs.getAll().keySet()) {
+            if (k != null && k.startsWith("hz_")) ed.remove(k);
+        }
+        ed.apply();
+    }
+
     String subtitlePosition() {
         String v = prefs.getString("pos", POS_AUTO);
-        if (POS_TOP.equals(v) || POS_BOTTOM.equals(v)) return v;
+        if (POS_TOP.equals(v) || POS_BOTTOM.equals(v) || POS_CUSTOM.equals(v)) return v;
         return POS_AUTO;
     }
 
     void setSubtitlePosition(String v) { prefs.edit().putString("pos", v).apply(); }
+
+    int subtitleYPercent() {
+        return clamp(prefs.getInt("sub_y_pct", 76), 5, 90);
+    }
+
+    void setSubtitleYPercent(int pct) {
+        prefs.edit().putInt("sub_y_pct", clamp(pct, 5, 90)).apply();
+    }
+
+    int subtitleMaxHeightDp() {
+        return clamp(prefs.getInt("sub_max_h_dp", 160), 80, 360);
+    }
+
+    void setSubtitleMaxHeightDp(int dp) {
+        prefs.edit().putInt("sub_max_h_dp", clamp(dp, 80, 360)).apply();
+    }
+
+    int subtitleTextSizeSp() {
+        return clamp(prefs.getInt("sub_text_sp", 15), 11, 24);
+    }
+
+    void setSubtitleTextSizeSp(int sp) {
+        prefs.edit().putInt("sub_text_sp", clamp(sp, 11, 24)).apply();
+    }
+
+    int subtitleBgAlphaPercent() {
+        return clamp(prefs.getInt("sub_bg_alpha", 86), 30, 100);
+    }
+
+    void setSubtitleBgAlphaPercent(int pct) {
+        prefs.edit().putInt("sub_bg_alpha", clamp(pct, 30, 100)).apply();
+    }
+
+    boolean subtitleLocked() { return prefs.getBoolean("sub_locked", false); }
+    void setSubtitleLocked(boolean v) { prefs.edit().putBoolean("sub_locked", v).apply(); }
 
     boolean showSource() { return prefs.getBoolean("show_source", false); }
     void setShowSource(boolean v) { prefs.edit().putBoolean("show_source", v).apply(); }
@@ -58,6 +136,16 @@ final class TrSettings {
     String customModelPath() { return prefs.getString("custom_model_path", "").trim(); }
     void setCustomModelPath(String v) { prefs.edit().putString("custom_model_path", v == null ? "" : v.trim()).apply(); }
 
+    Set<String> whitelistPackages() {
+        Set<String> saved = prefs.getStringSet("whitelist_pkgs", Collections.emptySet());
+        return saved == null ? new LinkedHashSet<>() : new LinkedHashSet<>(saved);
+    }
+
+    void setWhitelistPackages(Set<String> pkgs) {
+        Set<String> copy = pkgs == null ? new LinkedHashSet<>() : new LinkedHashSet<>(pkgs);
+        prefs.edit().putStringSet("whitelist_pkgs", copy).apply();
+    }
+
     String glossaryRaw() { return prefs.getString("glossary", ""); }
     void setGlossaryRaw(String v) { prefs.edit().putString("glossary", v == null ? "" : v).apply(); }
 
@@ -73,5 +161,9 @@ final class TrSettings {
             if (!k.isEmpty() && !v.isEmpty()) map.put(k, v);
         }
         return map;
+    }
+
+    private static int clamp(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
     }
 }

@@ -140,7 +140,7 @@ final class GameTrTextLayout {
             Paragraph p=paragraphs.get(i);
             Line a=p.tail;
             int h=Math.max(a.height(),b.height()), gap=b.top-a.bottom;
-            if(sameRow(a,b) || gap < -h*.25f || gap>h*.85f || Math.min(a.height(),b.height())<h*.62f) continue;
+            if(sameRow(a,b) || gap < -h*.25f || gap>h*1.15f || Math.min(a.height(),b.height())<h*.62f) continue;
             int offset=Math.min(Math.abs(a.left-b.left),Math.abs(a.left+a.right-b.left-b.right)/2);
             if(offset>h*1.5f || Math.min(a.right,b.right)<=Math.max(a.left,b.left)) continue;
             if(!vertical(a,b)) continue;
@@ -159,7 +159,8 @@ final class GameTrTextLayout {
         if(END_PUNCT.matcher(prev).find()) return false;
         if(CONTINUES.matcher(prev).matches()) return true;
         if(menu(prev) || menu(next) && !STARTS_LETTER.matcher(next).matches()) return false;
-        return STARTS_LETTER.matcher(next).matches() || prev.endsWith(",") ||
+        boolean bothAllCaps = isAllCapsText(prev) && isAllCapsText(next) && wordCount(prev) >= 2;
+        return STARTS_LETTER.matcher(next).matches() || prev.endsWith(",") || bothAllCaps ||
             (!isStandaloneButton(prev) && !isStandaloneButton(next) && wordCount(prev)>=3);
     }
 
@@ -266,6 +267,17 @@ final class GameTrTextLayout {
     private static boolean isStandaloneButton(String text) {
         if (wordCount(text) > 2) return false;
         return UI_BUTTON.matcher(text).matches();
+    }
+
+    private static boolean isAllCapsText(String s) {
+        if (s == null || s.isEmpty()) return false;
+        int upper = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 'a' && c <= 'z') return false;
+            if (c >= 'A' && c <= 'Z') upper++;
+        }
+        return upper >= 2;
     }
 
     private static int wordCount(String s) {

@@ -1,6 +1,7 @@
 package com.requiem.gametr;
 
 import android.content.Context;
+import android.os.SystemClock;
 import com.google.mediapipe.tasks.genai.llminference.LlmInference;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -15,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Tier-2 high-accuracy on-device offline LLM translator backed by MediaPipe GenAI (tasks-genai 0.10.35)
- * running Qwen2.5-0.5B-Instruct Q8 (.task, ~500 MB) or any user-imported LiteRT .task model.
+ * running Qwen2.5-0.5B-Instruct Q8 (.task, ~500 MB) on memory-safe CPU backend with idle/low-memory release.
  */
 final class LocalLlmTranslator {
     private static final String MODEL_FILENAME = "Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task";
@@ -35,6 +36,7 @@ final class LocalLlmTranslator {
     private final AtomicBoolean downloading = new AtomicBoolean(false);
     private volatile String status = "";
     private volatile String loadedPath = "";
+    private volatile long lastUsedAt = 0L;
     private LlmInference engine;
 
     LocalLlmTranslator(Context context) {
@@ -65,7 +67,7 @@ final class LocalLlmTranslator {
         File f = activeModelFile(customPath);
         if (f.isFile() && f.length() > 50_000_000L) {
             long mb = f.length() / (1024L * 1024L);
-            status = "高精离线模型已就绪：" + f.getName() + "（" + mb + " MB）";
+            status = "高精离线模型已就绪：" + f.getName() + "（" + mb + " MB · 低内存 CPU 模式）";
         } else {
             status = "未下载 Qwen2.5-0.5B 高精离线模型（约 500 MB · 懂游戏语境与OCR纠错）";
         }
@@ -160,14 +162,22 @@ final class LocalLlmTranslator {
         if (onUpdate != null) onUpdate.run();
     }
 
+    synchronized void releaseIfIdle(long idleMs) {
+        if (engine != null && lastUsedAt > 0 && SystemClock.uptimeMillis() - lastUsedAt >= idleMs) {
+            close();
+        }
+    }
+
     synchronized void close() {
         if (engine != null) {
             try { engine.close(); } catch (Exception ignored) { }
             engine = null;
             loadedPath = "";
+            lastUsedAt = 0L;
         }
     }
 
+    /** Uses CPU backend with compact maxTokens (160) to avoid GPU shader/VRAM spikes and LMK kills in games. */
     private synchronized LlmInference ensureEngine(String customPath) {
         File f = activeModelFile(customPath);
         if (!f.isFile() || f.length() < 50_000_000L) {
@@ -176,25 +186,15 @@ final class LocalLlmTranslator {
         String path = f.getAbsolutePath();
         if (engine != null && path.equals(loadedPath)) return engine;
         close();
-        try {
-            LlmInference.LlmInferenceOptions gpuOpts = LlmInference.LlmInferenceOptions.builder()
-                .setModelPath(path)
-                .setMaxTokens(256)
-                .setPreferredBackend(LlmInference.Backend.GPU)
-                .build();
-            engine = LlmInference.createFromOptions(appContext, gpuOpts);
-            loadedPath = path;
-            return engine;
-        } catch (Throwable gpuFailed) {
-            LlmInference.LlmInferenceOptions cpuOpts = LlmInference.LlmInferenceOptions.builder()
-                .setModelPath(path)
-                .setMaxTokens(256)
-                .setPreferredBackend(LlmInference.Backend.CPU)
-                .build();
-            engine = LlmInference.createFromOptions(appContext, cpuOpts);
-            loadedPath = path;
-            return engine;
-        }
+        LlmInference.LlmInferenceOptions cpuOpts = LlmInference.LlmInferenceOptions.builder()
+            .setModelPath(path)
+            .setMaxTokens(160)
+            .setPreferredBackend(LlmInference.Backend.CPU)
+            .build();
+        engine = LlmInference.createFromOptions(appContext, cpuOpts);
+        loadedPath = path;
+        lastUsedAt = SystemClock.uptimeMillis();
+        return engine;
     }
 
     synchronized String translate(String english, String customPath, Map<String, String> glossary) {
@@ -219,7 +219,9 @@ final class LocalLlmTranslator {
         if (glossaryHint.length() > 0) system = system + glossaryHint;
         String prompt = "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + cleaned + "<|im_end|>\n<|im_start|>assistant\n";
         LlmInference llm = ensureEngine(customPath);
+        lastUsedAt = SystemClock.uptimeMillis();
         String raw = llm.generateResponse(prompt);
+        lastUsedAt = SystemClock.uptimeMillis();
         return cleanOutput(raw);
     }
 

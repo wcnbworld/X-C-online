@@ -42,4 +42,12 @@ public class GameTrTextLayoutTest {
         assertEquals("Encouraging\nComforting\nNevermind\nEASES YOUR WORRIES",
             GameTrTextLayout.mergeBlocks(Collections.singletonList(fused)));
     }
+
+    @Test
+    public void mergesWrappedAllCapsDialogueLines() {
+        GameTrTextLayout.Line l1 = line("EASES YOUR", 60, 240, 160);
+        GameTrTextLayout.Line l2 = line("WORRIES", 60, 270, 120);
+        assertEquals("EASES YOUR WORRIES",
+            GameTrTextLayout.mergeBlocks(Collections.singletonList(Arrays.asList(l1, l2))));
+    }
 }
