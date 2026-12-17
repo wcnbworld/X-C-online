@@ -140,6 +140,9 @@ public final class ScreenTrService extends Service {
     private volatile String lastEnglish = "";
     private volatile String lastTranslated = "";
     private final Deque<String> recentSources = new ArrayDeque<>();
+    private volatile String pendingEnglish = "";
+    private volatile Rect pendingBounds = new Rect();
+    private volatile long pendingLastSeenMs = 0L;
     private byte[] lastGrid;
     private int hotZoneFastStreak = 0;
     private long lastHideAt = 0;
@@ -172,7 +175,7 @@ public final class ScreenTrService extends Service {
                     && lastHideAt > 0 && now > lastHideAt) {
                 subtitleCard.setVisibility(View.GONE);
             }
-            main.postDelayed(this, 700L);
+            main.postDelayed(this, 450L);
         }
     };
 
@@ -629,6 +632,7 @@ public final class ScreenTrService extends Service {
             lastGrid = null;
             forceNext = true;
             synchronized (recentSources) { recentSources.clear(); }
+            pendingEnglish = "";
             hideOrbMenu();
         });
         addOrbMenuItem("历史译文 (" + history.size() + ")", () -> {
@@ -644,6 +648,7 @@ public final class ScreenTrService extends Service {
             lastGrid = null;
             forceNext = true;
             synchronized (recentSources) { recentSources.clear(); }
+            pendingEnglish = "";
             hideOrbMenu();
         });
         addOrbMenuItem(settings.subtitleLocked() ? "解锁字幕（允许拖动）" : "锁定字幕（防误触穿透）", () -> {
@@ -664,6 +669,7 @@ public final class ScreenTrService extends Service {
             lastGrid = null;
             forceNext = true;
             synchronized (recentSources) { recentSources.clear(); }
+            pendingEnglish = "";
             liveStatus = "已重置热点区，将重新学习文字范围";
             hideOrbMenu();
         });
@@ -940,14 +946,94 @@ public final class ScreenTrService extends Service {
         settings.setHotZoneForPkg(pkgKey, hz.serialize());
     }
 
+    private long requiredSettleMs(String text) {
+        if (text == null || text.isEmpty()) return 700L;
+        if (GameTrOfflineText.hasSentenceEnd(text)) return 350L;
+        if (GameTrOfflineText.lookupUiTerm(text) != null) return 350L;
+        return 700L;
+    }
+
+    private void flushPendingIfReady(boolean forced) {
+        if (forced || pendingEnglish.isEmpty()) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - pendingLastSeenMs < requiredSettleMs(pendingEnglish)) return;
+        final String settled = pendingEnglish;
+        final Rect settledBounds = new Rect(pendingBounds);
+        pendingEnglish = "";
+        busy = true;
+        worker.execute(() -> {
+            long started = SystemClock.uptimeMillis();
+            try {
+                if (!isRecentlyTranslated(settled)) {
+                    translateConfirmed(settled, settledBounds, started, false);
+                }
+            } finally {
+                busy = false;
+            }
+        });
+    }
+
+    private void translateConfirmed(String english, Rect bounds, long started, boolean forced) {
+        if (english == null || english.isEmpty()) return;
+        final int seq = reqSeq.incrementAndGet();
+        String engine = settings.engine();
+        Map<String, String> glossary = settings.glossaryMap();
+        String cached = forced ? null : store.get(engine, english);
+        String translated;
+        boolean hitCache = cached != null;
+        if (hitCache) {
+            translated = cached;
+        } else {
+            boolean usePreview = settings.twoStagePreview()
+                && (TrSettings.ENGINE_QWEN.equals(engine) || TrSettings.ENGINE_ONLINE.equals(engine))
+                && mlKit != null && mlKit.ready();
+            if (usePreview) {
+                try {
+                    String draft = mlKit.translate(english, glossary);
+                    if (draft != null && !draft.isEmpty() && seq == reqSeq.get()) {
+                        showSubtitle(draft + "\n[极速预览 · 精翻中…]", english, bounds, false);
+                    }
+                } catch (Exception ignored) { }
+            }
+            try {
+                if (TrSettings.ENGINE_QWEN.equals(engine)) {
+                    translated = localLlm.translate(english, settings.customModelPath(), glossary);
+                } else if (TrSettings.ENGINE_ONLINE.equals(engine)) {
+                    translated = online.translate(english, settings, glossary);
+                } else {
+                    translated = mlKit.translate(english, glossary);
+                }
+            } catch (Exception ex) {
+                liveStatus = "翻译异常：" + (ex.getMessage() == null ? "未知错误" : ex.getMessage());
+                return;
+            }
+        }
+        if (translated != null && !translated.isEmpty() && seq == reqSeq.get()) {
+            if (!hitCache) store.put(engine, english, translated);
+            lastEnglish = english;
+            lastTranslated = translated;
+            rememberRecentSource(english);
+            long elapsed = SystemClock.uptimeMillis() - started;
+            String tag = hitCache ? "缓存" : engineShortName(engine);
+            String zoneTag = (settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "";
+            liveStatus = tag + zoneTag + " · " + elapsed + " ms · 缓存 " + store.size() + " 条";
+            recordHistory(tag, translated, english);
+            showSubtitle(translated, english, bounds, true);
+        }
+    }
+
     private void captureAndTranslate(boolean forced) {
         if (imageReader == null) return;
         final List<Rect> masks = collectCaptureMasks();
         Image img = null;
         Bitmap bmp = null;
+        boolean sceneCut = forced;
         try {
             img = imageReader.acquireLatestImage();
-            if (img == null) return;
+            if (img == null) {
+                flushPendingIfReady(forced);
+                return;
+            }
             Image.Plane plane = img.getPlanes()[0];
             ByteBuffer buf = plane.getBuffer();
             int pixelStride = plane.getPixelStride();
@@ -960,9 +1046,10 @@ public final class ScreenTrService extends Service {
             byte[] grid = sampleMaskedGrid(buf, w, h, rowStride, pixelStride, masks);
             int diffState = forced ? 2 : diffGrid(lastGrid, grid, activeNr);
             if (diffState == 0) {
+                flushPendingIfReady(forced);
                 return;
             }
-            final boolean isSceneCut = (diffState == 2);
+            sceneCut = (diffState == 2);
             lastGrid = grid;
 
             int rowPadding = rowStride - pixelStride * w;
@@ -980,7 +1067,7 @@ public final class ScreenTrService extends Service {
 
         final Bitmap frameBitmap = bmp;
         final String pkgKey = activePkgKey();
-        final int seq = reqSeq.incrementAndGet();
+        final boolean isSceneCut = sceneCut;
         busy = true;
         worker.execute(() -> {
             long started = SystemClock.uptimeMillis();
@@ -991,49 +1078,39 @@ public final class ScreenTrService extends Service {
                     return;
                 }
                 if (!forced && isRecentlyTranslated(english)) {
+                    pendingEnglish = "";
                     lastHideAt = SystemClock.uptimeMillis() + 9500L;
                     return;
                 }
-                String engine = settings.engine();
-                Map<String, String> glossary = settings.glossaryMap();
-                String cached = forced ? null : store.get(engine, english);
-                String translated;
-                boolean hitCache = cached != null;
-                if (hitCache) {
-                    translated = cached;
+                if (!forced) {
+                    long now = SystemClock.uptimeMillis();
+                    if (pendingEnglish.isEmpty()) {
+                        pendingEnglish = english;
+                        pendingBounds = new Rect(scan.bounds);
+                        pendingLastSeenMs = now;
+                        return;
+                    }
+                    if (GameTrOfflineText.isPrefixExtension(pendingEnglish, english)) {
+                        pendingEnglish = english;
+                        pendingBounds = new Rect(scan.bounds);
+                        pendingLastSeenMs = now;
+                        liveStatus = "等待文字出完…";
+                        return;
+                    }
+                    if (!GameTrOfflineText.isSameScreenText(english, pendingEnglish)) {
+                        pendingEnglish = english;
+                        pendingBounds = new Rect(scan.bounds);
+                        pendingLastSeenMs = now;
+                        return;
+                    }
+                    if (now - pendingLastSeenMs < requiredSettleMs(english)) {
+                        return;
+                    }
+                    pendingEnglish = "";
                 } else {
-                    // Two-stage instant preview: show ML Kit draft in ~50ms while Qwen/Online refines!
-                    boolean usePreview = settings.twoStagePreview()
-                        && (TrSettings.ENGINE_QWEN.equals(engine) || TrSettings.ENGINE_ONLINE.equals(engine))
-                        && mlKit != null && mlKit.ready();
-                    if (usePreview) {
-                        try {
-                            String draft = mlKit.translate(english, glossary);
-                            if (draft != null && !draft.isEmpty() && seq == reqSeq.get()) {
-                                showSubtitle(draft + "\n[极速预览 · 精翻中…]", english, scan.bounds, false);
-                            }
-                        } catch (Exception ignored) { }
-                    }
-                    if (TrSettings.ENGINE_QWEN.equals(engine)) {
-                        translated = localLlm.translate(english, settings.customModelPath(), glossary);
-                    } else if (TrSettings.ENGINE_ONLINE.equals(engine)) {
-                        translated = online.translate(english, settings, glossary);
-                    } else {
-                        translated = mlKit.translate(english, glossary);
-                    }
+                    pendingEnglish = "";
                 }
-                if (translated != null && !translated.isEmpty() && seq == reqSeq.get()) {
-                    if (!hitCache) store.put(engine, english, translated);
-                    lastEnglish = english;
-                    lastTranslated = translated;
-                    rememberRecentSource(english);
-                    long elapsed = SystemClock.uptimeMillis() - started;
-                    String tag = hitCache ? "缓存" : engineShortName(engine);
-                    String zoneTag = (settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "";
-                    liveStatus = tag + zoneTag + " · " + elapsed + " ms · 缓存 " + store.size() + " 条";
-                    recordHistory(tag, translated, english);
-                    showSubtitle(translated, english, scan.bounds, true);
-                }
+                translateConfirmed(english, scan.bounds, started, forced);
             } catch (Exception ex) {
                 liveStatus = "翻译异常：" + (ex.getMessage() == null ? "未知错误" : ex.getMessage());
             } finally {

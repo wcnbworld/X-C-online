@@ -602,6 +602,22 @@ final class GameTrOfflineText {
         return union > 0 && (inter * 100) / union >= 85;
     }
 
+    /** Returns true when normalized 'earlier' is a strict prefix of 'later' (typewriter text still growing). */
+    static boolean isPrefixExtension(String earlier, String later) {
+        String ne = normalize(earlier);
+        String nl = normalize(later);
+        return ne.length() >= 2 && nl.length() > ne.length() && nl.startsWith(ne);
+    }
+
+    /** Returns true when text ends with terminal sentence punctuation (can shorten typewriter wait). */
+    static boolean hasSentenceEnd(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        if (t.isEmpty()) return false;
+        char last = t.charAt(t.length() - 1);
+        return last == '.' || last == '!' || last == '?' || last == '。' || last == '！' || last == '？' || last == '…';
+    }
+
     private static String replaceRun(Pattern pattern, String input, char ch) {
         Matcher m = pattern.matcher(input);
         StringBuffer sb = new StringBuffer(input.length());
