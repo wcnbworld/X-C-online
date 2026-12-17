@@ -117,7 +117,6 @@ Java_com_requiem_gametr_XcLlamaJni_nativeLoadModel(
 
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = 0;
-    mp.use_mmap = true;
     h->model = llama_model_load_from_file(model_path.c_str(), mp);
     if (!h->model) {
         if (g_last_error.empty()) {
