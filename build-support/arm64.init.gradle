@@ -1,0 +1,9 @@
+// Optional delivery profile; source remains capable of building other supported ABIs.
+gradle.beforeProject { project ->
+    project.plugins.withId('com.android.application') {
+        project.extensions.getByName('androidComponents').finalizeDsl { android ->
+            android.defaultConfig.ndk.abiFilters.add('arm64-v8a')
+            android.packaging.jniLibs.excludes.addAll(['lib/armeabi-v7a/**', 'lib/x86/**', 'lib/x86_64/**'])
+        }
+    }
+}
