@@ -48,7 +48,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 
-/** Modern dashboard control panel for standalone X-C GameTR app (v0.2.0). */
+/** Modern dashboard control panel for standalone X-C GameTR app (v0.3.0). */
 public final class MainActivity extends Activity {
     private static final int REQ_MEDIA_PROJECTION = 101;
     private static final int REQ_OVERLAY = 102;
@@ -151,7 +151,7 @@ public final class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView verChip = makePill("v0.2.0", 0xFF1E3A5F, 0xFF7DD3FC);
+        TextView verChip = makePill("v0.3.0", 0xFF1E3A5F, 0xFF7DD3FC);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -189,7 +189,7 @@ public final class MainActivity extends Activity {
         // 1. Engine & Acceleration Card
         LinearLayout engineCard = makeCard(root, "翻译引擎与加速");
         RadioGroup engineGroup = new RadioGroup(this);
-        RadioButton rbHymt = makeRadio("Hy-MT3-1.8B 专精离线翻译（腾讯混元 GGUF · 约 1.3 GB · 人名/术语精准）");
+        RadioButton rbHymt = makeRadio("Hy-MT3-1.8B-1.25bit 专精翻译（约 440 MB · STQ1_0 NEON）");
         RadioButton rbQwen = makeRadio("Qwen2.5-0.5B 离线精翻（低内存 CPU · 约 500 MB）");
         RadioButton rbMlkit = makeRadio("ML Kit 极速离线（约 30 MB · 30–80 ms 刷菜单）");
         RadioButton rbOnline = makeRadio("在线云端（省流仅文字 + 缓存防卡顿）");
@@ -376,18 +376,28 @@ public final class MainActivity extends Activity {
         modelBody.addView(hymtStatusText);
 
         LinearLayout hymtBtns = makeRow();
-        Button dlHymt = makeButton("下载 Hy-MT3", 0xFF6366F1);
+        Button dlHymt = makeButton("下载 440M", 0xFF6366F1);
         dlHymt.setOnClickListener(v -> hyMt.startDownload(() -> main.post(this::updateUiState)));
-        Button importHymt = makeButton("导入 .gguf", 0xFF334155);
+        Button testHymt = makeButton("测试", 0xFF0EA5E9);
+        testHymt.setOnClickListener(v -> {
+            Toast.makeText(this, "正在测试加载 Hy-MT3…", Toast.LENGTH_SHORT).show();
+            hyMt.runSelfTest(settings.customGgufPath(), msg -> main.post(() -> {
+                ScreenTrService.liveStatus = msg;
+                updateUiState();
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            }));
+        });
+        Button importHymt = makeButton("导入", 0xFF334155);
         importHymt.setOnClickListener(v -> pickLocalGguf());
-        Button delHymt = makeButton("删除", 0xFF991B1B);
+        Button delHymt = makeButton("删", 0xFF991B1B);
         delHymt.setOnClickListener(v -> {
             settings.setCustomGgufPath("");
             hyMt.remove("", () -> main.post(this::updateUiState));
         });
-        addWeighted(hymtBtns, dlHymt, 1.4f);
-        addWeighted(hymtBtns, importHymt, 1.0f);
-        addWeighted(hymtBtns, delHymt, 0.7f);
+        addWeighted(hymtBtns, dlHymt, 1.25f);
+        addWeighted(hymtBtns, testHymt, 0.85f);
+        addWeighted(hymtBtns, importHymt, 0.85f);
+        addWeighted(hymtBtns, delHymt, 0.55f);
         modelBody.addView(hymtBtns);
 
         qwenStatusText = new TextView(this);

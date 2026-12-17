@@ -999,6 +999,7 @@ public final class ScreenTrService extends Service {
             boolean keepNames = settings.preserveProperNouns();
             try {
                 if (TrSettings.ENGINE_HYMT.equals(engine)) {
+                    if (localLlm != null) localLlm.close();
                     translated = hyMt.translate(english, settings.customGgufPath(), glossary, keepNames);
                     if ((translated == null || translated.isEmpty() || GameTrOfflineText.isPromptLeak(translated))
                             && mlKit != null && mlKit.ready()) {
@@ -1006,6 +1007,7 @@ public final class ScreenTrService extends Service {
                         fallbackUsed = true;
                     }
                 } else if (TrSettings.ENGINE_QWEN.equals(engine)) {
+                    if (hyMt != null) hyMt.close();
                     translated = localLlm.translate(english, settings.customModelPath(), glossary, keepNames);
                     if ((translated == null || translated.isEmpty() || GameTrOfflineText.isPromptLeak(translated))
                             && mlKit != null && mlKit.ready()) {
@@ -1017,8 +1019,8 @@ public final class ScreenTrService extends Service {
                 } else {
                     translated = mlKit.translate(english, glossary, keepNames);
                 }
-            } catch (Exception ex) {
-                liveStatus = "翻译异常：" + (ex.getMessage() == null ? "未知错误" : ex.getMessage());
+            } catch (Throwable ex) {
+                liveStatus = "翻译异常：" + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
                 return;
             }
         }

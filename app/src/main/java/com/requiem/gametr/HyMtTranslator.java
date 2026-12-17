@@ -2,7 +2,6 @@ package com.requiem.gametr;
 
 import android.content.Context;
 import android.os.SystemClock;
-import dev.ffmpegkit.llama.LlamaJNI;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -16,15 +15,15 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Dedicated offline translation engine running Tencent Hunyuan Hy-MT3-1.8B (GGUF Q4_K_M, ~1.3 GB)
- * via prebuilt llama.cpp JNI (dev.ffmpegkit-maintained:llama-android) on CPU/NEON with idle & trim release.
+ * Dedicated offline translation engine running Tencent Hunyuan Hy-MT3-1.8B-1.25bit (STQ1_0 GGUF, ~440 MB)
+ * via our NDK-compiled llama.cpp (PR #22836 ARM NEON kernel) with idle & trim release and exact error reporting.
  */
 final class HyMtTranslator {
-    private static final String MODEL_FILENAME = "Hy-MT3-1.8B-Q4_K_M.gguf";
+    private static final String MODEL_FILENAME = "Hy-MT3-1.8B-1.25bit.gguf";
     private static final long MIN_MODEL_BYTES = 200_000_000L;
     private static final String[] DOWNLOAD_URLS = new String[] {
-        "https://hf-mirror.com/tencent/Hy-MT3-1.8B-GGUF/resolve/main/" + MODEL_FILENAME,
-        "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/" + MODEL_FILENAME
+        "https://hf-mirror.com/AngelSlim/Hy-MT3-1.8B-1.25bit-GGUF/resolve/main/" + MODEL_FILENAME,
+        "https://huggingface.co/AngelSlim/Hy-MT3-1.8B-1.25bit-GGUF/resolve/main/" + MODEL_FILENAME
     };
 
     private final File modelDir;
@@ -65,12 +64,16 @@ final class HyMtTranslator {
 
     void refreshStatus(String customPath) {
         if (downloading.get()) return;
+        if (!XcLlamaJni.isAvailable()) {
+            status = "Hy-MT3 底层库未加载：" + XcLlamaJni.getLoadError();
+            return;
+        }
         File f = activeModelFile(customPath);
         if (f.isFile() && f.length() >= MIN_MODEL_BYTES) {
             long mb = f.length() / (1024L * 1024L);
-            status = "Hy-MT3 专精模型已就绪：" + f.getName() + "（" + mb + " MB · CPU NEON 闲置释放）";
+            status = "Hy-MT3 已就绪：" + f.getName() + "（" + mb + " MB · STQ1_0 NEON）";
         } else {
-            status = "未下载腾讯混元 Hy-MT3-1.8B（约 1.3 GB · 专用翻译/原生术语与人名锁定）";
+            status = "未下载 Hy-MT3-1.8B-1.25bit（约 440 MB · 专用翻译/原生人名锁定）";
         }
     }
 
@@ -81,7 +84,7 @@ final class HyMtTranslator {
             return;
         }
         if (!downloading.compareAndSet(false, true)) return;
-        status = "正在连接镜像下载 Hy-MT3-1.8B（约 1.3 GB）…";
+        status = "正在连接镜像下载 Hy-MT3-1.8B-1.25bit（约 440 MB）…";
         if (onUpdate != null) onUpdate.run();
         dlExecutor.execute(() -> {
             File tmp = new File(modelDir, MODEL_FILENAME + ".part");
@@ -91,8 +94,9 @@ final class HyMtTranslator {
                 boolean ok = false;
                 for (String urlStr : DOWNLOAD_URLS) {
                     try {
-                        downloadFile(urlStr, tmp, onUpdate);
-                        if (tmp.isFile() && tmp.length() >= MIN_MODEL_BYTES) {
+                        long expected = downloadFile(urlStr, tmp, onUpdate);
+                        if (tmp.isFile() && tmp.length() >= MIN_MODEL_BYTES
+                                && (expected <= 0L || tmp.length() == expected)) {
                             if (defaultModelFile.exists()) defaultModelFile.delete();
                             if (!tmp.renameTo(defaultModelFile)) {
                                 throw new IllegalStateException("模型文件落盘失败");
@@ -100,6 +104,7 @@ final class HyMtTranslator {
                             ok = true;
                             break;
                         }
+                        throw new IllegalStateException("文件不完整（已下 " + tmp.length() + " / 期望 " + expected + " 字节）");
                     } catch (Exception ex) {
                         lastErr = ex;
                         if (tmp.exists()) tmp.delete();
@@ -118,12 +123,12 @@ final class HyMtTranslator {
         });
     }
 
-    private void downloadFile(String urlStr, File target, Runnable onUpdate) throws Exception {
+    private long downloadFile(String urlStr, File target, Runnable onUpdate) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setInstanceFollowRedirects(true);
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(30000);
-        conn.setRequestProperty("User-Agent", "XC-GameTR/0.2");
+        conn.setRequestProperty("User-Agent", "XC-GameTR/0.3");
         try {
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code);
@@ -137,19 +142,20 @@ final class HyMtTranslator {
                     out.write(buf, 0, n);
                     done += n;
                     long now = System.currentTimeMillis();
-                    if (now - lastUi >= 400) {
+                    if (now - lastUi >= 350) {
                         lastUi = now;
                         long mb = done / (1024L * 1024L);
                         if (total > 0) {
                             int pct = (int) Math.min(100, (done * 100L) / total);
-                            status = "正在下载 Hy-MT3-1.8B：" + mb + " MB / " + (total / (1024L * 1024L)) + " MB（" + pct + "%）";
+                            status = "正在下载 Hy-MT3-1.25bit：" + mb + " MB / " + (total / (1024L * 1024L)) + " MB（" + pct + "%）";
                         } else {
-                            status = "正在下载 Hy-MT3-1.8B：" + mb + " MB…";
+                            status = "正在下载 Hy-MT3-1.25bit：" + mb + " MB…";
                         }
                         if (onUpdate != null) onUpdate.run();
                     }
                 }
             }
+            return total;
         } finally {
             conn.disconnect();
         }
@@ -159,6 +165,9 @@ final class HyMtTranslator {
         if (downloading.get()) return;
         close();
         if (defaultModelFile.isFile()) defaultModelFile.delete();
+        // Also clean up legacy 1.3 GB Q4 file if present
+        File oldQ4 = new File(modelDir, "Hy-MT3-1.8B-Q4_K_M.gguf");
+        if (oldQ4.isFile()) oldQ4.delete();
         refreshStatus(customPath);
         if (onUpdate != null) onUpdate.run();
     }
@@ -172,7 +181,7 @@ final class HyMtTranslator {
     synchronized void close() {
         if (modelHandle != 0L) {
             try {
-                LlamaJNI.INSTANCE.nativeReleaseModel(modelHandle);
+                XcLlamaJni.nativeReleaseModel(modelHandle);
             } catch (Throwable ignored) { }
             modelHandle = 0L;
             loadedPath = "";
@@ -181,23 +190,45 @@ final class HyMtTranslator {
     }
 
     private synchronized long ensureModel(String customPath) {
+        if (!XcLlamaJni.isAvailable()) {
+            throw new IllegalStateException("底层库未加载：" + XcLlamaJni.getLoadError());
+        }
         File f = activeModelFile(customPath);
         if (!f.isFile() || f.length() < MIN_MODEL_BYTES) {
-            throw new IllegalStateException("请先下载或导入 Hy-MT3-1.8B (.gguf) 模型");
+            throw new IllegalStateException("请先下载或导入 Hy-MT3-1.8B-1.25bit (.gguf) 模型");
         }
         String path = f.getAbsolutePath();
         if (modelHandle != 0L && path.equals(loadedPath)) return modelHandle;
         close();
         int cores = Runtime.getRuntime().availableProcessors();
         int threads = Math.max(2, Math.min(4, cores / 2));
-        long handle = LlamaJNI.INSTANCE.nativeLoadModel(path, 512, threads, 0);
+        long handle = XcLlamaJni.nativeLoadModel(path, 512, threads);
         if (handle <= 0L) {
-            throw new IllegalStateException("Hy-MT3 模型加载失败，请确认 .gguf 文件完整");
+            String detail = "";
+            try { detail = XcLlamaJni.nativeGetLastError(); } catch (Throwable ignored) { }
+            if (detail != null) detail = detail.trim();
+            throw new IllegalStateException(
+                "Hy-MT3 加载失败" + (detail == null || detail.isEmpty() ? "" : "：" + detail)
+            );
         }
         modelHandle = handle;
         loadedPath = path;
         lastUsedAt = SystemClock.uptimeMillis();
         return modelHandle;
+    }
+
+    /** Quick self-test runnable from the dashboard without launching a game. */
+    void runSelfTest(String customPath, java.util.function.Consumer<String> onResult) {
+        dlExecutor.execute(() -> {
+            long t0 = SystemClock.uptimeMillis();
+            try {
+                String res = translate("Hello Aerith, let's go.", customPath, java.util.Collections.emptyMap(), true);
+                long ms = SystemClock.uptimeMillis() - t0;
+                onResult.accept("测试成功（" + ms + " ms）：" + (res.isEmpty() ? "[空输出]" : res));
+            } catch (Throwable t) {
+                onResult.accept("测试失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+            }
+        });
     }
 
     synchronized String translate(
@@ -209,11 +240,12 @@ final class HyMtTranslator {
 
         Map<String, String> effectiveGlossary =
             GameTrOfflineText.buildEffectiveGlossary(cleaned, glossary, preserveProperNouns);
-        String prompt = buildHyMtPrompt(cleaned, effectiveGlossary);
+        String userPrompt = buildHyMtPrompt(cleaned, effectiveGlossary);
+        String formatted = "<｜hy_begin▁of▁sentence｜><｜hy_User｜>" + userPrompt + "<｜hy_Assistant｜>";
 
         long handle = ensureModel(customPath);
         lastUsedAt = SystemClock.uptimeMillis();
-        String json = LlamaJNI.INSTANCE.nativeComplete(handle, prompt, "", 192, 0.1f, 0.9f, 20, -1);
+        String json = XcLlamaJni.nativeComplete(handle, formatted, 192);
         lastUsedAt = SystemClock.uptimeMillis();
 
         if (json == null || json.trim().isEmpty()) return "";

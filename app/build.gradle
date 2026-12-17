@@ -10,8 +10,8 @@ android {
         applicationId 'com.requiem.gametr'
         minSdk 26
         targetSdk 35
-        versionCode 9
-        versionName '0.2.0'
+        versionCode 10
+        versionName '0.3.0'
         ndk {
             abiFilters 'arm64-v8a'
         }
@@ -54,6 +54,5 @@ dependencies {
     implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:translate:17.0.3'
     implementation 'com.google.mediapipe:tasks-genai:0.10.35'
-    implementation 'dev.ffmpegkit-maintained:llama-android:0.1.1'
     testImplementation 'junit:junit:4.13.2'
 }
