@@ -139,6 +139,7 @@ public final class ScreenTrService extends Service {
     private volatile String lastForegroundPkg = "";
     private volatile String lastEnglish = "";
     private volatile String lastTranslated = "";
+    private final Deque<String> recentSources = new ArrayDeque<>();
     private byte[] lastGrid;
     private int hotZoneFastStreak = 0;
     private long lastHideAt = 0;
@@ -627,6 +628,7 @@ public final class ScreenTrService extends Service {
             }
             lastGrid = null;
             forceNext = true;
+            synchronized (recentSources) { recentSources.clear(); }
             hideOrbMenu();
         });
         addOrbMenuItem("历史译文 (" + history.size() + ")", () -> {
@@ -641,6 +643,7 @@ public final class ScreenTrService extends Service {
             liveStatus = "已切换引擎：" + engineShortName(next);
             lastGrid = null;
             forceNext = true;
+            synchronized (recentSources) { recentSources.clear(); }
             hideOrbMenu();
         });
         addOrbMenuItem(settings.subtitleLocked() ? "解锁字幕（允许拖动）" : "锁定字幕（防误触穿透）", () -> {
@@ -660,6 +663,7 @@ public final class ScreenTrService extends Service {
             hotZoneFastStreak = 0;
             lastGrid = null;
             forceNext = true;
+            synchronized (recentSources) { recentSources.clear(); }
             liveStatus = "已重置热点区，将重新学习文字范围";
             hideOrbMenu();
         });
@@ -867,9 +871,9 @@ public final class ScreenTrService extends Service {
         ));
     }
 
-    private GameTrOcr.Scan runAdaptiveOcr(Bitmap frameBitmap, List<Rect> masks, boolean forced, String pkgKey) throws Exception {
+    private GameTrOcr.Scan runAdaptiveOcr(Bitmap frameBitmap, List<Rect> masks, boolean forced, boolean sceneCut, String pkgKey) throws Exception {
         GameTrHotZone hz = hotZoneFor(pkgKey);
-        boolean tryHotZone = settings.adaptiveHotZone() && !forced && hz.hasActiveZone() && (hotZoneFastStreak % 5 != 4);
+        boolean tryHotZone = settings.adaptiveHotZone() && !forced && !sceneCut && hz.hasActiveZone();
         if (tryHotZone) {
             GameTrHotZone.NormRect nr = hz.activeZone();
             if (nr != null) {
@@ -951,10 +955,14 @@ public final class ScreenTrService extends Service {
             int w = img.getWidth();
             int h = img.getHeight();
 
+            final String pkgCheck = activePkgKey();
+            final GameTrHotZone.NormRect activeNr = settings.adaptiveHotZone() ? hotZoneFor(pkgCheck).activeZone() : null;
             byte[] grid = sampleMaskedGrid(buf, w, h, rowStride, pixelStride, masks);
-            if (!forced && !gridChanged(lastGrid, grid)) {
+            int diffState = forced ? 2 : diffGrid(lastGrid, grid, activeNr);
+            if (diffState == 0) {
                 return;
             }
+            final boolean isSceneCut = (diffState == 2);
             lastGrid = grid;
 
             int rowPadding = rowStride - pixelStride * w;
@@ -977,14 +985,13 @@ public final class ScreenTrService extends Service {
         worker.execute(() -> {
             long started = SystemClock.uptimeMillis();
             try {
-                GameTrOcr.Scan scan = runAdaptiveOcr(frameBitmap, masks, forced, pkgKey);
+                GameTrOcr.Scan scan = runAdaptiveOcr(frameBitmap, masks, forced, isSceneCut, pkgKey);
                 String english = GameTrOfflineText.fixOcrNoise(scan.text);
                 if (english.isEmpty()) {
                     return;
                 }
-                if (!forced && (GameTrOfflineText.safeMatch(english, lastEnglish)
-                        || GameTrOfflineText.isNearDuplicate(english, lastEnglish))) {
-                    lastHideAt = SystemClock.uptimeMillis() + 9000L;
+                if (!forced && isRecentlyTranslated(english)) {
+                    lastHideAt = SystemClock.uptimeMillis() + 9500L;
                     return;
                 }
                 String engine = settings.engine();
@@ -1019,6 +1026,7 @@ public final class ScreenTrService extends Service {
                     if (!hitCache) store.put(engine, english, translated);
                     lastEnglish = english;
                     lastTranslated = translated;
+                    rememberRecentSource(english);
                     long elapsed = SystemClock.uptimeMillis() - started;
                     String tag = hitCache ? "缓存" : engineShortName(engine);
                     String zoneTag = (settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "";
@@ -1117,17 +1125,57 @@ public final class ScreenTrService extends Service {
         return false;
     }
 
-    private static boolean gridChanged(byte[] prev, byte[] curr) {
-        if (prev == null || curr == null || prev.length != curr.length) return true;
-        int diff = 0;
-        for (int i = 0; i < curr.length; i++) {
-            if (prev[i] == -1 || curr[i] == -1) continue;
-            if (Math.abs(prev[i] - curr[i]) >= 3) {
-                diff++;
-                if (diff >= 8) return true;
+    private boolean isRecentlyTranslated(String english) {
+        if (GameTrOfflineText.isSameScreenText(english, lastEnglish)) return true;
+        synchronized (recentSources) {
+            for (String prev : recentSources) {
+                if (GameTrOfflineText.isSameScreenText(english, prev)) return true;
             }
         }
         return false;
+    }
+
+    private void rememberRecentSource(String english) {
+        synchronized (recentSources) {
+            recentSources.addFirst(english);
+            while (recentSources.size() > 3) recentSources.removeLast();
+        }
+    }
+
+    /**
+     * Returns 0 = static/no OCR needed, 1 = localized change (hot-zone OCR), 2 = large scene cut (full-frame OCR).
+     * Masks out subtle idle animations (particles, blinking cursor, water shimmer) so static screens stay locked.
+     */
+    private static int diffGrid(byte[] prev, byte[] curr, GameTrHotZone.NormRect hotZone) {
+        if (prev == null || curr == null || prev.length != curr.length) return 2;
+        final int cols = 32, rows = 48;
+        int fullDiff = 0;
+        int sceneDiff = 0;
+        int hzDiff = 0;
+        for (int r = 0; r < rows; r++) {
+            float fy = r / (float) rows;
+            boolean inRow = hotZone != null && fy >= hotZone.top && fy <= hotZone.bottom;
+            for (int c = 0; c < cols; c++) {
+                int i = r * cols + c;
+                if (prev[i] == -1 || curr[i] == -1) continue;
+                int d = Math.abs(prev[i] - curr[i]);
+                if (d >= 4) {
+                    fullDiff++;
+                    if (d >= 5) sceneDiff++;
+                    if (inRow) {
+                        float fx = c / (float) cols;
+                        if (fx >= hotZone.left && fx <= hotZone.right) {
+                            hzDiff++;
+                        }
+                    }
+                }
+            }
+        }
+        if (sceneDiff >= 70) return 2;
+        if (hotZone != null) {
+            return hzDiff >= 6 ? 1 : 0;
+        }
+        return fullDiff >= 18 ? 1 : 0;
     }
 
     private void createNotificationChannel() {

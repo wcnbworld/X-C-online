@@ -584,6 +584,24 @@ final class GameTrOfflineText {
         return levenshtein(na, nb, allowed) <= allowed;
     }
 
+    /** Stronger anti-flicker check: treats two OCR reads as the same static screen when
+     *  safeMatch / isNearDuplicate passes OR word-level Jaccard overlap >= 0.85 (tolerates 1 stray HUD word). */
+    static boolean isSameScreenText(String a, String b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) return false;
+        if (safeMatch(a, b) || isNearDuplicate(a, b)) return true;
+        String[] ta = a.toLowerCase(Locale.ROOT).split("[^a-z0-9]+");
+        String[] tb = b.toLowerCase(Locale.ROOT).split("[^a-z0-9]+");
+        java.util.Set<String> sa = new java.util.HashSet<>();
+        java.util.Set<String> sb = new java.util.HashSet<>();
+        for (String t : ta) if (t.length() >= 2) sa.add(t);
+        for (String t : tb) if (t.length() >= 2) sb.add(t);
+        if (sa.size() < 4 || sb.size() < 4) return false;
+        int inter = 0;
+        for (String t : sa) if (sb.contains(t)) inter++;
+        int union = sa.size() + sb.size() - inter;
+        return union > 0 && (inter * 100) / union >= 85;
+    }
+
     private static String replaceRun(Pattern pattern, String input, char ch) {
         Matcher m = pattern.matcher(input);
         StringBuffer sb = new StringBuffer(input.length());

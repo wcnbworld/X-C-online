@@ -48,7 +48,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 
-/** Modern dashboard control panel for standalone X-C GameTR app (v0.1.3). */
+/** Modern dashboard control panel for standalone X-C GameTR app (v0.1.4). */
 public final class MainActivity extends Activity {
     private static final int REQ_MEDIA_PROJECTION = 101;
     private static final int REQ_OVERLAY = 102;
@@ -146,7 +146,7 @@ public final class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView verChip = makePill("v0.1.3", 0xFF1E3A5F, 0xFF7DD3FC);
+        TextView verChip = makePill("v0.1.4", 0xFF1E3A5F, 0xFF7DD3FC);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
