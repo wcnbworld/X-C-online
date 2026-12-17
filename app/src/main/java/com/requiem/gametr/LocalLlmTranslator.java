@@ -215,9 +215,10 @@ final class LocalLlmTranslator {
             }
         }
 
-        String system = "你是游戏英译中翻译器。自动修正OCR错字和断行，保留菜单选项分行，只输出自然简体中文译文，不要解释。";
-        if (glossaryHint.length() > 0) system = system + glossaryHint;
-        String prompt = "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + cleaned + "<|im_end|>\n<|im_start|>assistant\n";
+        StringBuilder userMsg = new StringBuilder("将以下游戏英文译为简体中文，仅输出译文：\n");
+        if (glossaryHint.length() > 0) userMsg.append(glossaryHint).append('\n');
+        userMsg.append(cleaned);
+        String prompt = "<|im_start|>user\n" + userMsg + "<|im_end|>\n<|im_start|>assistant\n";
         LlmInference llm = ensureEngine(customPath);
         lastUsedAt = SystemClock.uptimeMillis();
         String raw = llm.generateResponse(prompt);
@@ -240,12 +241,6 @@ final class LocalLlmTranslator {
     }
 
     private static String cleanOutput(String raw) {
-        if (raw == null) return "";
-        String s = raw.replace("<|im_end|>", "").replace("<|endoftext|>", "").trim();
-        if (s.startsWith("```")) {
-            s = s.replaceAll("^```[a-zA-Z]*\\s*", "").replaceAll("\\s*```$", "").trim();
-        }
-        if (s.length() > 420) s = s.substring(0, 419).trim() + "…";
-        return s;
+        return GameTrOfflineText.cleanLlmOutput(raw);
     }
 }

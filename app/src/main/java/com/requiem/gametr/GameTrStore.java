@@ -46,10 +46,21 @@ final class GameTrStore {
             if (n <= 0) return;
             JSONObject obj = new JSONObject(new String(buf, 0, n, StandardCharsets.UTF_8));
             Iterator<String> it = obj.keys();
+            boolean scrubbed = false;
             while (it.hasNext()) {
                 String k = it.next();
                 String v = obj.optString(k, "");
-                if (!k.isEmpty() && !v.isEmpty()) cache.put(k, v);
+                if (!k.isEmpty() && !v.isEmpty()) {
+                    if (GameTrOfflineText.isPromptLeak(v)) {
+                        scrubbed = true;
+                    } else {
+                        cache.put(k, v);
+                    }
+                }
+            }
+            if (scrubbed) {
+                dirty = true;
+                scheduleFlush();
             }
         } catch (Exception ignored) { }
     }
@@ -79,6 +90,7 @@ final class GameTrStore {
 
     synchronized void put(String engine, String english, String chinese) {
         if (english == null || english.isEmpty() || chinese == null || chinese.isEmpty()) return;
+        if (GameTrOfflineText.isPromptLeak(chinese)) return;
         cache.put(engine + "|" + english, chinese);
         cache.put(normKey(engine, english), chinese);
         dirty = true;

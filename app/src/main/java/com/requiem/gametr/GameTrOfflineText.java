@@ -618,6 +618,49 @@ final class GameTrOfflineText {
         return last == '.' || last == '!' || last == '?' || last == '。' || last == '！' || last == '？' || last == '…';
     }
 
+    private static final String[] PROMPT_LEAK_MARKERS = new String[] {
+        "游戏英译中", "翻译器", "OCR错字", "自动修正OCR", "保留菜单选项",
+        "只输出自然简体中文", "仅输出译文", "不要解释", "将以下游戏英文",
+        "术语参考：", "请提供需要翻译", "请提供英文", "请输入需要翻译",
+        "需要翻译的英文", "<|im_", "<|endoftext|"
+    };
+
+    /** Returns true when a small local LLM echoed system/user prompt instructions or control tokens. */
+    static boolean isPromptLeak(String text) {
+        if (text == null || text.trim().isEmpty()) return false;
+        for (String marker : PROMPT_LEAK_MARKERS) {
+            if (text.contains(marker)) return true;
+        }
+        return false;
+    }
+
+    /** Sanitizes local LLM output: strips chat tags, leading labels, and drops leaked prompt text. */
+    static String cleanLlmOutput(String raw) {
+        if (raw == null) return "";
+        String s = raw;
+        int stopIdx = s.indexOf("<|im_end|>");
+        if (stopIdx >= 0) s = s.substring(0, stopIdx);
+        int nextTurn = s.indexOf("<|im_start|>");
+        if (nextTurn >= 0) {
+            // If assistant header was echoed at the very start, strip it; otherwise truncate subsequent turn.
+            if (nextTurn == 0) {
+                s = s.replaceFirst("^<\|im_start\|>(?:assistant|system|user)?\s*", "");
+                int second = s.indexOf("<|im_start|>");
+                if (second >= 0) s = s.substring(0, second);
+            } else {
+                s = s.substring(0, nextTurn);
+            }
+        }
+        s = s.replace("<|im_end|>", "").replace("<|endoftext|>", "").trim();
+        if (s.startsWith("```")) {
+            s = s.replaceAll("^```[a-zA-Z]*\s*", "").replaceAll("\s*```$", "").trim();
+        }
+        s = s.replaceFirst("^(?:译文|翻译结果|翻译|中文)\s*[:：]\s*", "").trim();
+        if (isPromptLeak(s)) return "";
+        if (s.length() > 420) s = s.substring(0, 419).trim() + "…";
+        return s;
+    }
+
     private static String replaceRun(Pattern pattern, String input, char ch) {
         Matcher m = pattern.matcher(input);
         StringBuffer sb = new StringBuffer(input.length());

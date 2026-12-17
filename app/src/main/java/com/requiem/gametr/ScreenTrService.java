@@ -981,6 +981,7 @@ public final class ScreenTrService extends Service {
         String cached = forced ? null : store.get(engine, english);
         String translated;
         boolean hitCache = cached != null;
+        boolean fallbackUsed = false;
         if (hitCache) {
             translated = cached;
         } else {
@@ -998,6 +999,11 @@ public final class ScreenTrService extends Service {
             try {
                 if (TrSettings.ENGINE_QWEN.equals(engine)) {
                     translated = localLlm.translate(english, settings.customModelPath(), glossary);
+                    if ((translated == null || translated.isEmpty() || GameTrOfflineText.isPromptLeak(translated))
+                            && mlKit != null && mlKit.ready()) {
+                        translated = mlKit.translate(english, glossary);
+                        fallbackUsed = true;
+                    }
                 } else if (TrSettings.ENGINE_ONLINE.equals(engine)) {
                     translated = online.translate(english, settings, glossary);
                 } else {
@@ -1008,13 +1014,13 @@ public final class ScreenTrService extends Service {
                 return;
             }
         }
-        if (translated != null && !translated.isEmpty() && seq == reqSeq.get()) {
-            if (!hitCache) store.put(engine, english, translated);
+        if (translated != null && !translated.isEmpty() && !GameTrOfflineText.isPromptLeak(translated) && seq == reqSeq.get()) {
+            if (!hitCache && !fallbackUsed) store.put(engine, english, translated);
             lastEnglish = english;
             lastTranslated = translated;
             rememberRecentSource(english);
             long elapsed = SystemClock.uptimeMillis() - started;
-            String tag = hitCache ? "缓存" : engineShortName(engine);
+            String tag = hitCache ? "缓存" : (fallbackUsed ? "MLKit兜底" : engineShortName(engine));
             String zoneTag = (settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "";
             liveStatus = tag + zoneTag + " · " + elapsed + " ms · 缓存 " + store.size() + " 条";
             recordHistory(tag, translated, english);
