@@ -48,15 +48,17 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 
-/** Modern dashboard control panel for standalone X-C GameTR app (v0.1.7). */
+/** Modern dashboard control panel for standalone X-C GameTR app (v0.2.0). */
 public final class MainActivity extends Activity {
     private static final int REQ_MEDIA_PROJECTION = 101;
     private static final int REQ_OVERLAY = 102;
     private static final int REQ_IMPORT_MODEL = 103;
+    private static final int REQ_IMPORT_GGUF = 105;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private TrSettings settings;
     private MlKitTranslator mlKit;
+    private HyMtTranslator hyMt;
     private LocalLlmTranslator localLlm;
 
     private Button toggleBtn;
@@ -73,6 +75,7 @@ public final class MainActivity extends Activity {
     private TextView alphaLabel;
     private RadioButton rbPosCustom;
     private CheckBox lockSubCheck;
+    private TextView hymtStatusText;
     private TextView qwenStatusText;
     private TextView mlkitStatusText;
     private EditText endpointInput;
@@ -91,6 +94,7 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         settings = new TrSettings(this);
         mlKit = new MlKitTranslator();
+        hyMt = new HyMtTranslator(this);
         localLlm = new LocalLlmTranslator(this);
         setContentView(buildUi());
         updateUiState();
@@ -110,6 +114,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (mlKit != null) mlKit.close();
+        if (hyMt != null) hyMt.close();
         if (localLlm != null) localLlm.close();
         super.onDestroy();
     }
@@ -146,7 +151,7 @@ public final class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView verChip = makePill("v0.1.7", 0xFF1E3A5F, 0xFF7DD3FC);
+        TextView verChip = makePill("v0.2.0", 0xFF1E3A5F, 0xFF7DD3FC);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -184,27 +189,31 @@ public final class MainActivity extends Activity {
         // 1. Engine & Acceleration Card
         LinearLayout engineCard = makeCard(root, "翻译引擎与加速");
         RadioGroup engineGroup = new RadioGroup(this);
-        RadioButton rbQwen = makeRadio("Qwen2.5-0.5B 离线精翻（低内存 CPU · 闲置自动释放）");
+        RadioButton rbHymt = makeRadio("Hy-MT3-1.8B 专精离线翻译（腾讯混元 GGUF · 约 1.3 GB · 人名/术语精准）");
+        RadioButton rbQwen = makeRadio("Qwen2.5-0.5B 离线精翻（低内存 CPU · 约 500 MB）");
         RadioButton rbMlkit = makeRadio("ML Kit 极速离线（约 30 MB · 30–80 ms 刷菜单）");
         RadioButton rbOnline = makeRadio("在线云端（省流仅文字 + 缓存防卡顿）");
+        engineGroup.addView(rbHymt);
         engineGroup.addView(rbQwen);
         engineGroup.addView(rbMlkit);
         engineGroup.addView(rbOnline);
         String curEngine = settings.engine();
-        if (TrSettings.ENGINE_QWEN.equals(curEngine)) rbQwen.setChecked(true);
+        if (TrSettings.ENGINE_HYMT.equals(curEngine)) rbHymt.setChecked(true);
+        else if (TrSettings.ENGINE_QWEN.equals(curEngine)) rbQwen.setChecked(true);
         else if (TrSettings.ENGINE_ONLINE.equals(curEngine)) rbOnline.setChecked(true);
         else rbMlkit.setChecked(true);
         engineGroup.setOnCheckedChangeListener((g, id) -> {
-            if (id == rbQwen.getId()) settings.setEngine(TrSettings.ENGINE_QWEN);
+            if (id == rbHymt.getId()) settings.setEngine(TrSettings.ENGINE_HYMT);
+            else if (id == rbQwen.getId()) settings.setEngine(TrSettings.ENGINE_QWEN);
             else if (id == rbOnline.getId()) settings.setEngine(TrSettings.ENGINE_ONLINE);
             else settings.setEngine(TrSettings.ENGINE_MLKIT);
             updateUiState();
         });
         engineCard.addView(engineGroup);
 
-        CheckBox twoStageCheck = makeCheck("两段式秒出：先用 ML Kit 秒出译文，后台再由 Qwen/云端替换精翻", settings.twoStagePreview());
-        twoStageCheck.setOnCheckedChangeListener((b, c) -> settings.setTwoStagePreview(c));
-        engineCard.addView(twoStageCheck);
+        CheckBox properNounCheck = makeCheck("自动保留句中人名/地名（句子中间首字母大写词不翻译）", settings.preserveProperNouns());
+        properNounCheck.setOnCheckedChangeListener((b, c) -> settings.setPreserveProperNouns(c));
+        engineCard.addView(properNounCheck);
 
         CheckBox hotZoneCheck = makeCheck("自适应热点区 OCR：自动记住英文常出现范围并优先识别（无需手动框选）", settings.adaptiveHotZone());
         hotZoneCheck.setOnCheckedChangeListener((b, c) -> {
@@ -355,14 +364,36 @@ public final class MainActivity extends Activity {
         displayCard.addView(showSrc);
 
         // 4. Collapsible: Offline Models (auto-open if active offline model isn't ready yet)
-        boolean expandModels = (TrSettings.ENGINE_QWEN.equals(curEngine) && !localLlm.ready(settings.customModelPath()))
+        boolean expandModels = (TrSettings.ENGINE_HYMT.equals(curEngine) && !hyMt.ready(settings.customGgufPath()))
+            || (TrSettings.ENGINE_QWEN.equals(curEngine) && !localLlm.ready(settings.customModelPath()))
             || (TrSettings.ENGINE_MLKIT.equals(curEngine) && !mlKit.ready());
-        LinearLayout modelBody = makeCollapsibleCard(root, "离线模型管理（Qwen2.5-0.5B / ML Kit）", expandModels);
+        LinearLayout modelBody = makeCollapsibleCard(root, "离线模型管理（Hy-MT3 / Qwen2.5 / ML Kit）", expandModels);
+
+        hymtStatusText = new TextView(this);
+        hymtStatusText.setTextColor(0xFFCBD5E1);
+        hymtStatusText.setTextSize(13f);
+        hymtStatusText.setPadding(0, 4, 0, 10);
+        modelBody.addView(hymtStatusText);
+
+        LinearLayout hymtBtns = makeRow();
+        Button dlHymt = makeButton("下载 Hy-MT3", 0xFF6366F1);
+        dlHymt.setOnClickListener(v -> hyMt.startDownload(() -> main.post(this::updateUiState)));
+        Button importHymt = makeButton("导入 .gguf", 0xFF334155);
+        importHymt.setOnClickListener(v -> pickLocalGguf());
+        Button delHymt = makeButton("删除", 0xFF991B1B);
+        delHymt.setOnClickListener(v -> {
+            settings.setCustomGgufPath("");
+            hyMt.remove("", () -> main.post(this::updateUiState));
+        });
+        addWeighted(hymtBtns, dlHymt, 1.4f);
+        addWeighted(hymtBtns, importHymt, 1.0f);
+        addWeighted(hymtBtns, delHymt, 0.7f);
+        modelBody.addView(hymtBtns);
 
         qwenStatusText = new TextView(this);
         qwenStatusText.setTextColor(0xFFCBD5E1);
         qwenStatusText.setTextSize(13f);
-        qwenStatusText.setPadding(0, 4, 0, 10);
+        qwenStatusText.setPadding(0, 18, 0, 10);
         modelBody.addView(qwenStatusText);
 
         LinearLayout qwenBtns = makeRow();
@@ -627,15 +658,16 @@ public final class MainActivity extends Activity {
         ((GradientDrawable) toggleBtn.getBackground()).setColor(ScreenTrService.running ? 0xFFDC2626 : 0xFF2563EB);
 
         String eng = settings.engine();
-        badgeEngine.setText(TrSettings.ENGINE_QWEN.equals(eng) ? "引擎: Qwen"
-            : (TrSettings.ENGINE_ONLINE.equals(eng) ? "引擎: 在线" : "引擎: MLKit"));
+        badgeEngine.setText(TrSettings.ENGINE_HYMT.equals(eng) ? "引擎: Hy-MT3"
+            : (TrSettings.ENGINE_QWEN.equals(eng) ? "引擎: Qwen"
+            : (TrSettings.ENGINE_ONLINE.equals(eng) ? "引擎: 在线" : "引擎: MLKit")));
 
         Set<String> wl = settings.whitelistPackages();
         badgeWhitelist.setText(wl.isEmpty() ? "白名单: 全部" : ("白名单: " + wl.size() + "个"));
         if (wl.isEmpty()) {
             whitelistSummaryText.setText("当前模式：全部应用生效（未限制）");
         } else {
-            whitelistSummaryText.setText("已选 " + wl.size() + " 个目标应用（切出自动休眠并释放 Qwen 内存）");
+            whitelistSummaryText.setText("已选 " + wl.size() + " 个目标应用（切出自动休眠并释放模型内存）");
         }
 
         boolean overlayOk = Settings.canDrawOverlays(this);
@@ -652,6 +684,8 @@ public final class MainActivity extends Activity {
         hotZoneInfoText.setText("已自动记住 " + settings.learnedHotZoneCount() + " 个应用的英文热点区");
         if (lockSubCheck != null) lockSubCheck.setChecked(settings.subtitleLocked());
 
+        hyMt.refreshStatus(settings.customGgufPath());
+        hymtStatusText.setText(hyMt.status());
         localLlm.refreshStatus(settings.customModelPath());
         qwenStatusText.setText(localLlm.status());
         mlkitStatusText.setText(mlKit.status());
@@ -689,6 +723,13 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, REQ_IMPORT_MODEL);
     }
 
+    private void pickLocalGguf() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_IMPORT_GGUF);
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_OVERLAY) {
@@ -707,6 +748,8 @@ public final class MainActivity extends Activity {
             }
         } else if (requestCode == REQ_IMPORT_MODEL && resultCode == RESULT_OK && data != null && data.getData() != null) {
             importModelUri(data.getData());
+        } else if (requestCode == REQ_IMPORT_GGUF && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            importGgufUri(data.getData());
         }
     }
 
@@ -728,6 +771,34 @@ public final class MainActivity extends Activity {
                 settings.setEngine(TrSettings.ENGINE_QWEN);
                 main.post(() -> {
                     Toast.makeText(this, "模型导入完成：" + dst.getName(), Toast.LENGTH_SHORT).show();
+                    updateUiState();
+                });
+            } catch (Exception ex) {
+                main.post(() -> Toast.makeText(this, "导入失败：" + ex.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    private void importGgufUri(Uri uri) {
+        Toast.makeText(this, "正在导入本地 .gguf 模型，请稍候…", Toast.LENGTH_SHORT).show();
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                String name = queryDisplayName(uri);
+                if (name == null || !name.toLowerCase(java.util.Locale.ROOT).endsWith(".gguf")) {
+                    name = "imported_hymt3.gguf";
+                }
+                File dir = new File(getNoBackupFilesDir(), "gguf-models");
+                if (!dir.isDirectory()) dir.mkdirs();
+                File dst = new File(dir, name);
+                try (InputStream in = getContentResolver().openInputStream(uri); FileOutputStream out = new FileOutputStream(dst)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                }
+                settings.setCustomGgufPath(dst.getAbsolutePath());
+                settings.setEngine(TrSettings.ENGINE_HYMT);
+                main.post(() -> {
+                    Toast.makeText(this, "Hy-MT3 模型导入完成：" + dst.getName(), Toast.LENGTH_SHORT).show();
                     updateUiState();
                 });
             } catch (Exception ex) {

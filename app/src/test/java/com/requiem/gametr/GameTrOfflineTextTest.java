@@ -1,6 +1,9 @@
 package com.requiem.gametr;
 
 import org.junit.Test;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -39,7 +42,52 @@ public class GameTrOfflineTextTest {
     public void blocksLeakedPromptAndStripsChatLabels() {
         assertEquals("", GameTrOfflineText.cleanLlmOutput("你是游戏英译中翻译器。自动修正OCR错字和断行，只输出自然简体中文译文。"));
         assertEquals("", GameTrOfflineText.cleanLlmOutput("请提供需要翻译的英文内容。"));
+        assertEquals("", GameTrOfflineText.cleanLlmOutput("将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释："));
         assertEquals("很高兴再次见到你。", GameTrOfflineText.cleanLlmOutput("译文：很高兴再次见到你。<|im_end|>"));
         assertEquals("打开宝箱", GameTrOfflineText.cleanLlmOutput("<|im_start|>assistant\n打开宝箱<|im_start|>user\nnext"));
+    }
+
+    @Test
+    public void extractsMidSentenceProperNounsAndSkipsCommonWords() {
+        List<String> names = GameTrOfflineText.extractProperNouns(
+            "Hello, I'm going to meet Aerith near Black Spire on Monday."
+        );
+        assertTrue(names.contains("Aerith"));
+        assertTrue(names.contains("Black Spire"));
+        assertFalse(names.contains("Hello"));
+        assertFalse(names.contains("Monday"));
+        assertFalse(names.contains("I'm"));
+    }
+
+    @Test
+    public void skipsAllCapsAndTitleCaseMenusForProperNouns() {
+        assertTrue(GameTrOfflineText.extractProperNouns("SAVE GAME").isEmpty());
+        assertTrue(GameTrOfflineText.extractProperNouns("Return To Title").isEmpty());
+    }
+
+    @Test
+    public void masksAndUnmasksProperNounsForMlKit() {
+        GameTrOfflineText.MaskedText masked = GameTrOfflineText.maskProperNouns(
+            "Talk to Aerith in Midgar.", Collections.emptyMap()
+        );
+        assertFalse(masked.text.contains("Aerith"));
+        assertFalse(masked.text.contains("Midgar"));
+        String restored = GameTrOfflineText.unmaskProperNouns(
+            "在 " + masked.tokens.keySet().toArray()[0] + " 和 " + masked.tokens.keySet().toArray()[1] + " 交谈。",
+            masked.tokens
+        );
+        assertTrue(restored.contains("Aerith"));
+        assertTrue(restored.contains("Midgar"));
+    }
+
+    @Test
+    public void buildsHyMtTerminologyPromptWithProperNouns() {
+        Map<String, String> eff = GameTrOfflineText.buildEffectiveGlossary(
+            "Give this sword to Sephiroth.", Collections.singletonMap("sword", "大剑"), true
+        );
+        String prompt = HyMtTranslator.buildHyMtPrompt("Give this sword to Sephiroth.", eff);
+        assertTrue(prompt.contains("参考下面的翻译："));
+        assertTrue(prompt.contains("sword 翻译成 大剑"));
+        assertTrue(prompt.contains("Sephiroth 翻译成 Sephiroth"));
     }
 }

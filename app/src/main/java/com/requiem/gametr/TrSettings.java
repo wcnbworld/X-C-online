@@ -9,8 +9,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Persistent settings for X-C GameTR standalone translator (v0.1.2). */
+/** Persistent settings for X-C GameTR standalone translator (v0.2.0). */
 final class TrSettings {
+    static final String ENGINE_HYMT = "hymt";
     static final String ENGINE_QWEN = "qwen";
     static final String ENGINE_MLKIT = "mlkit";
     static final String ENGINE_ONLINE = "online";
@@ -29,14 +30,14 @@ final class TrSettings {
 
     String engine() {
         String v = prefs.getString("engine", ENGINE_MLKIT);
-        if (ENGINE_QWEN.equals(v) || ENGINE_ONLINE.equals(v)) return v;
+        if (ENGINE_HYMT.equals(v) || ENGINE_QWEN.equals(v) || ENGINE_ONLINE.equals(v)) return v;
         return ENGINE_MLKIT;
     }
 
     void setEngine(String v) { prefs.edit().putString("engine", v).apply(); }
 
-    boolean twoStagePreview() { return prefs.getBoolean("two_stage_preview", true); }
-    void setTwoStagePreview(boolean v) { prefs.edit().putBoolean("two_stage_preview", v).apply(); }
+    boolean preserveProperNouns() { return prefs.getBoolean("preserve_proper_nouns", true); }
+    void setPreserveProperNouns(boolean v) { prefs.edit().putBoolean("preserve_proper_nouns", v).apply(); }
 
     boolean adaptiveHotZone() { return prefs.getBoolean("adaptive_hotzone", true); }
     void setAdaptiveHotZone(boolean v) { prefs.edit().putBoolean("adaptive_hotzone", v).apply(); }
@@ -135,6 +136,9 @@ final class TrSettings {
 
     String customModelPath() { return prefs.getString("custom_model_path", "").trim(); }
     void setCustomModelPath(String v) { prefs.edit().putString("custom_model_path", v == null ? "" : v.trim()).apply(); }
+
+    String customGgufPath() { return prefs.getString("custom_gguf_path", "").trim(); }
+    void setCustomGgufPath(String v) { prefs.edit().putString("custom_gguf_path", v == null ? "" : v.trim()).apply(); }
 
     Set<String> whitelistPackages() {
         Set<String> saved = prefs.getStringSet("whitelist_pkgs", Collections.emptySet());

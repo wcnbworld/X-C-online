@@ -54,11 +54,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Foreground MediaProjection screen translator (v0.1.2):
- * - 720p low-RAM capture + orientation rebuild + Qwen idle/trim release
+ * Foreground MediaProjection screen translator (v0.2.0):
+ * - 720p low-RAM capture + orientation rebuild + Hy-MT3/Qwen idle/trim release
  * - Zero-config adaptive OCR hot-zone learning (with lightweight color-block expansion & full-frame fallback)
  * - Masked anti-flicker grid diffing + normalized fuzzy cache with debounced async disk flush
- * - Two-stage fast preview (ML Kit instant draft -> Qwen/Online seamless refine)
+ * - Direct single-pass translation (Hy-MT3-1.8B / Qwen2.5-0.5B / ML Kit / Online) + proper noun preservation
  * - Separate top drag handle + scrollable body (no drag/scroll conflict), font/alpha/touch-lock
  * - Orb quick-action menu + last-20 translation history overlay
  */
@@ -112,6 +112,7 @@ public final class ScreenTrService extends Service {
     private TrSettings settings;
     private GameTrStore store;
     private MlKitTranslator mlKit;
+    private HyMtTranslator hyMt;
     private LocalLlmTranslator localLlm;
     private OnlineTranslator online;
 
@@ -167,6 +168,7 @@ public final class ScreenTrService extends Service {
                 if (now - lastIdleCheckAt >= 15_000L) {
                     lastIdleCheckAt = now;
                     worker.execute(() -> {
+                        if (hyMt != null) hyMt.releaseIfIdle(QWEN_IDLE_RELEASE_MS);
                         if (localLlm != null) localLlm.releaseIfIdle(QWEN_IDLE_RELEASE_MS);
                     });
                 }
@@ -185,6 +187,7 @@ public final class ScreenTrService extends Service {
         settings = new TrSettings(this);
         store = new GameTrStore(getNoBackupFilesDir());
         mlKit = new MlKitTranslator();
+        hyMt = new HyMtTranslator(this);
         localLlm = new LocalLlmTranslator(this);
         online = new OnlineTranslator();
         refreshDisplayMetrics();
@@ -274,16 +277,21 @@ public final class ScreenTrService extends Service {
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && localLlm != null) {
-            worker.execute(() -> localLlm.close());
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            worker.execute(() -> {
+                if (hyMt != null) hyMt.close();
+                if (hyMt != null) hyMt.close();
+        if (localLlm != null) localLlm.close();
+            });
         }
     }
 
     @Override public void onLowMemory() {
         super.onLowMemory();
-        if (localLlm != null) {
-            worker.execute(() -> localLlm.close());
-        }
+        worker.execute(() -> {
+            if (hyMt != null) hyMt.close();
+            if (localLlm != null) localLlm.close();
+        });
     }
 
     private void refreshDisplayMetrics() {
@@ -353,9 +361,10 @@ public final class ScreenTrService extends Service {
             hideHistoryPanel();
             lastGrid = null;
             liveStatus = "待机中（等待进入白名单应用）";
-            if (localLlm != null) {
-                worker.execute(() -> localLlm.close());
-            }
+            worker.execute(() -> {
+                if (hyMt != null) hyMt.close();
+                if (localLlm != null) localLlm.close();
+            });
         }
     }
 
@@ -641,8 +650,9 @@ public final class ScreenTrService extends Service {
         });
         addOrbMenuItem("切换引擎：" + engineShortName(settings.engine()), () -> {
             String cur = settings.engine();
-            String next = TrSettings.ENGINE_MLKIT.equals(cur) ? TrSettings.ENGINE_QWEN
-                : (TrSettings.ENGINE_QWEN.equals(cur) ? TrSettings.ENGINE_ONLINE : TrSettings.ENGINE_MLKIT);
+            String next = TrSettings.ENGINE_MLKIT.equals(cur) ? TrSettings.ENGINE_HYMT
+                : (TrSettings.ENGINE_HYMT.equals(cur) ? TrSettings.ENGINE_QWEN
+                : (TrSettings.ENGINE_QWEN.equals(cur) ? TrSettings.ENGINE_ONLINE : TrSettings.ENGINE_MLKIT));
             settings.setEngine(next);
             liveStatus = "已切换引擎：" + engineShortName(next);
             lastGrid = null;
@@ -802,6 +812,7 @@ public final class ScreenTrService extends Service {
     }
 
     private static String engineShortName(String engine) {
+        if (TrSettings.ENGINE_HYMT.equals(engine)) return "Hy-MT3";
         if (TrSettings.ENGINE_QWEN.equals(engine)) return "Qwen低内存";
         if (TrSettings.ENGINE_ONLINE.equals(engine)) return "在线云端";
         return "MLKit极速";
@@ -985,29 +996,26 @@ public final class ScreenTrService extends Service {
         if (hitCache) {
             translated = cached;
         } else {
-            boolean usePreview = settings.twoStagePreview()
-                && (TrSettings.ENGINE_QWEN.equals(engine) || TrSettings.ENGINE_ONLINE.equals(engine))
-                && mlKit != null && mlKit.ready();
-            if (usePreview) {
-                try {
-                    String draft = mlKit.translate(english, glossary);
-                    if (draft != null && !draft.isEmpty() && seq == reqSeq.get()) {
-                        showSubtitle(draft + "\n[极速预览 · 精翻中…]", english, bounds, false);
-                    }
-                } catch (Exception ignored) { }
-            }
+            boolean keepNames = settings.preserveProperNouns();
             try {
-                if (TrSettings.ENGINE_QWEN.equals(engine)) {
-                    translated = localLlm.translate(english, settings.customModelPath(), glossary);
+                if (TrSettings.ENGINE_HYMT.equals(engine)) {
+                    translated = hyMt.translate(english, settings.customGgufPath(), glossary, keepNames);
                     if ((translated == null || translated.isEmpty() || GameTrOfflineText.isPromptLeak(translated))
                             && mlKit != null && mlKit.ready()) {
-                        translated = mlKit.translate(english, glossary);
+                        translated = mlKit.translate(english, glossary, keepNames);
+                        fallbackUsed = true;
+                    }
+                } else if (TrSettings.ENGINE_QWEN.equals(engine)) {
+                    translated = localLlm.translate(english, settings.customModelPath(), glossary, keepNames);
+                    if ((translated == null || translated.isEmpty() || GameTrOfflineText.isPromptLeak(translated))
+                            && mlKit != null && mlKit.ready()) {
+                        translated = mlKit.translate(english, glossary, keepNames);
                         fallbackUsed = true;
                     }
                 } else if (TrSettings.ENGINE_ONLINE.equals(engine)) {
                     translated = online.translate(english, settings, glossary);
                 } else {
-                    translated = mlKit.translate(english, glossary);
+                    translated = mlKit.translate(english, glossary, keepNames);
                 }
             } catch (Exception ex) {
                 liveStatus = "翻译异常：" + (ex.getMessage() == null ? "未知错误" : ex.getMessage());

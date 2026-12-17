@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -622,7 +623,8 @@ final class GameTrOfflineText {
         "游戏英译中", "翻译器", "OCR错字", "自动修正OCR", "保留菜单选项",
         "只输出自然简体中文", "仅输出译文", "不要解释", "将以下游戏英文",
         "术语参考：", "请提供需要翻译", "请提供英文", "请输入需要翻译",
-        "需要翻译的英文", "<|im_", "<|endoftext|"
+        "需要翻译的英文", "<|im_", "<|endoftext|",
+        "参考下面的翻译", "将以下文本翻译为中文", "不要额外解释"
     };
 
     /** Returns true when a small local LLM echoed system/user prompt instructions or control tokens. */
@@ -659,6 +661,180 @@ final class GameTrOfflineText {
         if (isPromptLeak(s)) return "";
         if (s.length() > 420) s = s.substring(0, 419).trim() + "…";
         return s;
+    }
+
+    private static final Set<String> PROPER_NOUN_STOP = new HashSet<>(java.util.Arrays.asList(
+        "i", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "january", "february", "march", "april", "may", "june", "july", "august",
+        "september", "october", "november", "december",
+        "mr", "mrs", "ms", "dr", "sir", "lord", "lady", "king", "queen",
+        "prince", "princess", "captain", "professor", "god", "english", "chinese", "japanese",
+        "christmas", "easter", "ok", "okay", "yes", "no"
+    ));
+
+    static final class MaskedText {
+        final String text;
+        final Map<String, String> tokens;
+        MaskedText(String text, Map<String, String> tokens) {
+            this.text = text;
+            this.tokens = tokens;
+        }
+    }
+
+    private static boolean hasLowercaseLetter(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 'a' && c <= 'z') return true;
+        }
+        return false;
+    }
+
+    private static boolean isTitleCaseProperCandidate(String word) {
+        if (word == null || word.length() < 2) return false;
+        char c0 = word.charAt(0);
+        char c1 = word.charAt(1);
+        if (c0 < 'A' || c0 > 'Z' || c1 < 'a' || c1 > 'z') return false;
+        for (int i = 2; i < word.length(); i++) {
+            char c = word.charAt(i);
+            if ((c >= 'a' && c <= 'z') || c == '\'') continue;
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isTitleCaseMenuLine(String line) {
+        Matcher m = ALPHA_RUN.matcher(line);
+        int words = 0;
+        int capLong = 0;
+        int totalLong = 0;
+        while (m.find()) {
+            String w = m.group();
+            words++;
+            if (w.length() >= 3) {
+                totalLong++;
+                char c0 = w.charAt(0);
+                if (c0 >= 'A' && c0 <= 'Z') capLong++;
+            }
+        }
+        return words >= 2 && words <= 4 && totalLong >= 2 && capLong == totalLong;
+    }
+
+    /**
+     * Extracts mid-sentence capitalized proper nouns (character names, place names) while skipping
+     * sentence starts, ALL-CAPS lines, short Title-Case menus, I/I'm, and days/months.
+     */
+    static List<String> extractProperNouns(String text) {
+        if (text == null || text.trim().isEmpty()) return Collections.emptyList();
+        Set<String> found = new LinkedHashSet<>();
+        String[] lines = text.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        Pattern tokPat = Pattern.compile("[A-Za-z]+(?:'[A-Za-z]+)?|[.!?:;\\n]|\\s+|[^A-Za-z.!?:;\\s]+");
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (line.isEmpty() || !hasLowercaseLetter(line) || isTitleCaseMenuLine(line)) continue;
+            Matcher m = tokPat.matcher(line);
+            boolean atSentenceStart = true;
+            StringBuilder run = new StringBuilder();
+            boolean prevWasProper = false;
+            while (m.find()) {
+                String tok = m.group();
+                char first = tok.charAt(0);
+                if ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) {
+                    if (!atSentenceStart && isTitleCaseProperCandidate(tok)) {
+                        String base = tok.endsWith("'s") || tok.endsWith("'S")
+                            ? tok.substring(0, tok.length() - 2) : tok;
+                        if (base.length() >= 2 && !PROPER_NOUN_STOP.contains(base.toLowerCase(Locale.ROOT))) {
+                            if (prevWasProper) {
+                                run.append(' ').append(base);
+                            } else {
+                                if (run.length() > 0) found.add(run.toString());
+                                run.setLength(0);
+                                run.append(base);
+                            }
+                            prevWasProper = true;
+                        } else {
+                            if (run.length() > 0) { found.add(run.toString()); run.setLength(0); }
+                            prevWasProper = false;
+                        }
+                    } else {
+                        if (run.length() > 0) { found.add(run.toString()); run.setLength(0); }
+                        prevWasProper = false;
+                    }
+                    atSentenceStart = false;
+                } else if (tok.trim().isEmpty()) {
+                    // Single space may join multi-word proper noun (e.g. "Black Spire")
+                    if (tok.length() > 1) {
+                        if (run.length() > 0) { found.add(run.toString()); run.setLength(0); }
+                        prevWasProper = false;
+                    }
+                } else {
+                    if (run.length() > 0) { found.add(run.toString()); run.setLength(0); }
+                    prevWasProper = false;
+                    if (first == '.' || first == '!' || first == '?' || first == ':' || first == ';') {
+                        atSentenceStart = true;
+                    }
+                }
+            }
+            if (run.length() > 0) found.add(run.toString());
+        }
+        return new ArrayList<>(found);
+    }
+
+    /** Merges user glossary with auto-detected proper nouns (Name=Name); user glossary always takes priority. */
+    static Map<String, String> buildEffectiveGlossary(
+            String text, Map<String, String> userGlossary, boolean preserveProperNouns) {
+        Map<String, String> merged = new LinkedHashMap<>();
+        if (userGlossary != null && !userGlossary.isEmpty()) {
+            merged.putAll(userGlossary);
+        }
+        if (preserveProperNouns) {
+            List<String> names = extractProperNouns(text);
+            for (String name : names) {
+                String lower = name.toLowerCase(Locale.ROOT);
+                if (userGlossary != null && userGlossary.containsKey(lower)) continue;
+                merged.put(name, name);
+            }
+        }
+        return merged;
+    }
+
+    /** Replaces mid-sentence proper nouns with stable ASCII placeholders before ML Kit translation. */
+    static MaskedText maskProperNouns(String text, Map<String, String> userGlossary) {
+        if (text == null || text.isEmpty()) return new MaskedText("", Collections.emptyMap());
+        List<String> names = extractProperNouns(text);
+        if (names.isEmpty()) return new MaskedText(text, Collections.emptyMap());
+        List<String> filtered = new ArrayList<>();
+        for (String n : names) {
+            if (userGlossary != null && userGlossary.containsKey(n.toLowerCase(Locale.ROOT))) continue;
+            filtered.add(n);
+        }
+        if (filtered.isEmpty()) return new MaskedText(text, Collections.emptyMap());
+        filtered.sort((a, b) -> Integer.compare(b.length(), a.length()));
+        Map<String, String> tokens = new LinkedHashMap<>();
+        String masked = text;
+        int idx = 0;
+        for (String name : filtered) {
+            String token = "XNAME" + idx + "X";
+            Pattern p = Pattern.compile("(?<![A-Za-z])" + Pattern.quote(name) + "(?![A-Za-z])");
+            String next = p.matcher(masked).replaceAll(Matcher.quoteReplacement(token));
+            if (!next.equals(masked)) {
+                masked = next;
+                tokens.put(token, name);
+                idx++;
+            }
+        }
+        return new MaskedText(masked, tokens);
+    }
+
+    /** Restores proper-noun placeholders after ML Kit translation (case-insensitive match). */
+    static String unmaskProperNouns(String translated, Map<String, String> tokens) {
+        if (translated == null || tokens == null || tokens.isEmpty()) return translated == null ? "" : translated;
+        String out = translated;
+        for (Map.Entry<String, String> e : tokens.entrySet()) {
+            out = Pattern.compile(Pattern.quote(e.getKey()), Pattern.CASE_INSENSITIVE)
+                .matcher(out)
+                .replaceAll(Matcher.quoteReplacement(e.getValue()));
+        }
+        return out;
     }
 
     private static String replaceRun(Pattern pattern, String input, char ch) {

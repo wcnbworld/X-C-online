@@ -29,11 +29,13 @@ final class OnlineTranslator {
         }
         String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n'));
         String system = "游戏英译中，自动修正OCR错字和断行，选项分行。只输出自然简体中文译文，无有效英文输出[SILENT]。";
-        if (glossary != null && !glossary.isEmpty()) {
+        Map<String, String> effectiveGlossary =
+            GameTrOfflineText.buildEffectiveGlossary(cleaned, glossary, settings.preserveProperNouns());
+        if (!effectiveGlossary.isEmpty()) {
             StringBuilder hint = new StringBuilder();
             String lo = cleaned.toLowerCase(Locale.ROOT);
-            for (Map.Entry<String, String> e : glossary.entrySet()) {
-                if (lo.contains(e.getKey())) {
+            for (Map.Entry<String, String> e : effectiveGlossary.entrySet()) {
+                if (lo.contains(e.getKey().toLowerCase(Locale.ROOT))) {
                     if (hint.length() == 0) hint.append("术语参考：");
                     else hint.append("；");
                     hint.append(e.getKey()).append("=").append(e.getValue());

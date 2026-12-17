@@ -112,7 +112,7 @@ final class MlKitTranslator {
         return translator;
     }
 
-    synchronized String translate(String english, Map<String, String> glossary) throws Exception {
+    synchronized String translate(String english, Map<String, String> glossary, boolean preserveProperNouns) throws Exception {
         if (english == null || english.trim().isEmpty()) return "";
         String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n'));
         if (!modelReady && !checkDownloadedSync()) {
@@ -125,7 +125,16 @@ final class MlKitTranslator {
             if (line.isEmpty()) continue;
             String hit = glossary != null ? glossary.get(line.toLowerCase(Locale.ROOT)) : null;
             if (hit == null) hit = GameTrOfflineText.lookupUiTerm(line);
-            String zh = hit != null ? hit : Tasks.await(client.translate(line), 4, TimeUnit.SECONDS);
+            String zh;
+            if (hit != null) {
+                zh = hit;
+            } else if (preserveProperNouns) {
+                GameTrOfflineText.MaskedText masked = GameTrOfflineText.maskProperNouns(line, glossary);
+                String rawZh = Tasks.await(client.translate(masked.text), 4, TimeUnit.SECONDS);
+                zh = GameTrOfflineText.unmaskProperNouns(rawZh, masked.tokens);
+            } else {
+                zh = Tasks.await(client.translate(line), 4, TimeUnit.SECONDS);
+            }
             if (zh != null && !zh.trim().isEmpty()) {
                 if (out.length() > 0) out.append('\n');
                 out.append(zh.trim());

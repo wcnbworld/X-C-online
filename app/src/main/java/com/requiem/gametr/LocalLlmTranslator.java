@@ -67,9 +67,9 @@ final class LocalLlmTranslator {
         File f = activeModelFile(customPath);
         if (f.isFile() && f.length() > 50_000_000L) {
             long mb = f.length() / (1024L * 1024L);
-            status = "高精离线模型已就绪：" + f.getName() + "（" + mb + " MB · 低内存 CPU 模式）";
+            status = "Qwen2.5 已就绪：" + f.getName() + "（" + mb + " MB · 低内存 CPU 模式）";
         } else {
-            status = "未下载 Qwen2.5-0.5B 高精离线模型（约 500 MB · 懂游戏语境与OCR纠错）";
+            status = "未下载 Qwen2.5-0.5B 轻量模型（约 500 MB · 懂游戏语境与OCR纠错）";
         }
     }
 
@@ -111,7 +111,7 @@ final class LocalLlmTranslator {
                 refreshStatus("");
             } catch (Exception ex) {
                 downloading.set(false);
-                status = "高精模型下载失败：" + (ex.getMessage() == null ? "请检查网络或手动导入 .task 文件" : ex.getMessage());
+                status = "Qwen2.5 下载失败：" + (ex.getMessage() == null ? "请检查网络或手动导入 .task 文件" : ex.getMessage());
             }
             if (onUpdate != null) onUpdate.run();
         });
@@ -122,7 +122,7 @@ final class LocalLlmTranslator {
         conn.setInstanceFollowRedirects(true);
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(30000);
-        conn.setRequestProperty("User-Agent", "XC-GameTR/0.1");
+        conn.setRequestProperty("User-Agent", "XC-GameTR/0.2");
         try {
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code);
@@ -181,7 +181,7 @@ final class LocalLlmTranslator {
     private synchronized LlmInference ensureEngine(String customPath) {
         File f = activeModelFile(customPath);
         if (!f.isFile() || f.length() < 50_000_000L) {
-            throw new IllegalStateException("请先下载或导入 Qwen2.5-0.5B (.task) 高精离线模型");
+            throw new IllegalStateException("请先下载或导入 Qwen2.5-0.5B (.task) 模型");
         }
         String path = f.getAbsolutePath();
         if (engine != null && path.equals(loadedPath)) return engine;
@@ -197,17 +197,20 @@ final class LocalLlmTranslator {
         return engine;
     }
 
-    synchronized String translate(String english, String customPath, Map<String, String> glossary) {
+    synchronized String translate(
+            String english, String customPath, Map<String, String> glossary, boolean preserveProperNouns) {
         if (english == null || english.trim().isEmpty()) return "";
         String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n'));
         String instant = lookupAllInstant(cleaned, glossary);
         if (instant != null) return instant;
 
+        Map<String, String> effectiveGlossary =
+            GameTrOfflineText.buildEffectiveGlossary(cleaned, glossary, preserveProperNouns);
         StringBuilder glossaryHint = new StringBuilder();
-        if (glossary != null && !glossary.isEmpty()) {
+        if (!effectiveGlossary.isEmpty()) {
             String lowerAll = cleaned.toLowerCase(Locale.ROOT);
-            for (Map.Entry<String, String> e : glossary.entrySet()) {
-                if (lowerAll.contains(e.getKey())) {
+            for (Map.Entry<String, String> e : effectiveGlossary.entrySet()) {
+                if (lowerAll.contains(e.getKey().toLowerCase(Locale.ROOT))) {
                     if (glossaryHint.length() == 0) glossaryHint.append("术语参考：");
                     else glossaryHint.append("；");
                     glossaryHint.append(e.getKey()).append("=").append(e.getValue());
