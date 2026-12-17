@@ -72,8 +72,9 @@ final class GameTrHotZone {
             bottom / (float) frameH
         );
         if (!hit.isValid()) return;
-        // Ignore full-screen splash/inventory dumps when building a focused dialogue hot-zone.
+        // Ignore full-screen splash/inventory dumps or top-HUD + bottom-dialogue spans.
         if (hit.area() > 0.72f && learned != null) return;
+        if (hit.top < 0.14f && hit.bottom > 0.65f && hit.height() > 0.55f) return;
 
         history.addLast(hit);
         while (history.size() > WINDOW_SIZE) history.removeFirst();

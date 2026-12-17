@@ -100,6 +100,7 @@ public final class ScreenTrService extends Service {
     private final AtomicInteger reqSeq = new AtomicInteger(0);
     private final Deque<HistoryItem> history = new ArrayDeque<>();
     private final Map<String, GameTrHotZone> hotZones = new LinkedHashMap<>();
+    private final GameTrRegionFilter regionFilter = new GameTrRegionFilter();
 
     private WindowManager wm;
     private MediaProjection projection;
@@ -185,6 +186,7 @@ public final class ScreenTrService extends Service {
         super.onCreate();
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         settings = new TrSettings(this);
+        settings.migrateHotZoneV2();
         store = new GameTrStore(getNoBackupFilesDir());
         mlKit = new MlKitTranslator();
         hyMt = new HyMtTranslator(this);
@@ -241,6 +243,7 @@ public final class ScreenTrService extends Service {
         forceNext = true;
         lastGrid = null;
         hotZoneFastStreak = 0;
+        regionFilter.reset();
         lastForegroundPkg = "";
         updateWhitelistGate();
         if (inTargetApp) {
@@ -260,6 +263,7 @@ public final class ScreenTrService extends Service {
         if (screenW != oldW || screenH != oldH) {
             lastGrid = null;
             hotZoneFastStreak = 0;
+            regionFilter.reset();
             rebuildVirtualDisplay();
             if (subtitleCard != null && subtitleParams != null) {
                 subtitleParams.width = Math.round(screenW * 0.90f);
@@ -280,8 +284,7 @@ public final class ScreenTrService extends Service {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             worker.execute(() -> {
                 if (hyMt != null) hyMt.close();
-                if (hyMt != null) hyMt.close();
-        if (localLlm != null) localLlm.close();
+                if (localLlm != null) localLlm.close();
             });
         }
     }
@@ -352,6 +355,7 @@ public final class ScreenTrService extends Service {
             if (orbView != null) orbView.setVisibility(View.VISIBLE);
             lastGrid = null;
             hotZoneFastStreak = 0;
+            regionFilter.reset();
             forceNext = true;
             liveStatus = "已进入目标应用，翻译运行中";
         } else {
@@ -360,6 +364,7 @@ public final class ScreenTrService extends Service {
             hideOrbMenu();
             hideHistoryPanel();
             lastGrid = null;
+            regionFilter.reset();
             liveStatus = "待机中（等待进入白名单应用）";
             worker.execute(() -> {
                 if (hyMt != null) hyMt.close();
@@ -677,6 +682,7 @@ public final class ScreenTrService extends Service {
             settings.setHotZoneForPkg(pkg, "");
             hotZoneFastStreak = 0;
             lastGrid = null;
+            regionFilter.reset();
             forceNext = true;
             synchronized (recentSources) { recentSources.clear(); }
             pendingEnglish = "";
@@ -867,6 +873,11 @@ public final class ScreenTrService extends Service {
 
     private List<Rect> collectCaptureMasks() {
         List<Rect> masks = new ArrayList<>();
+        // Mask top system status bar and bottom gesture bar so system clock/net-speed/icons never enter OCR.
+        if (capW > 0 && capH > 0) {
+            masks.add(new Rect(0, 0, capW, Math.max(1, Math.round(capH * 0.048f))));
+            masks.add(new Rect(0, Math.min(capH - 1, Math.round(capH * 0.965f)), capW, capH));
+        }
         float sx = capW / (float) Math.max(1, screenW);
         float sy = capH / (float) Math.max(1, screenH);
         addViewMask(masks, orbView, sx, sy, 8);
@@ -888,18 +899,29 @@ public final class ScreenTrService extends Service {
         ));
     }
 
-    private GameTrOcr.Scan runAdaptiveOcr(Bitmap frameBitmap, List<Rect> masks, boolean forced, boolean sceneCut, String pkgKey) throws Exception {
+    private GameTrOcr.Scan applyRegionFilter(
+            GameTrOcr.Scan scan, boolean[] changedCells, boolean sceneCut, boolean forced, int frameW, int frameH) {
+        if (scan == null || scan.rawLines.isEmpty()) return scan;
+        List<GameTrTextLayout.Line> filtered =
+            regionFilter.filterFrame(scan.rawLines, changedCells, sceneCut, forced, frameW, frameH);
+        if (filtered == null || filtered.size() == scan.rawLines.size()) return scan;
+        return new GameTrOcr.Scan(filtered);
+    }
+
+    private GameTrOcr.Scan runAdaptiveOcr(
+            Bitmap frameBitmap, List<Rect> masks, boolean[] changedCells,
+            boolean forced, boolean sceneCut, String pkgKey) throws Exception {
+        int fw = frameBitmap.getWidth();
+        int fh = frameBitmap.getHeight();
         GameTrHotZone hz = hotZoneFor(pkgKey);
         boolean tryHotZone = settings.adaptiveHotZone() && !forced && !sceneCut && hz.hasActiveZone();
         if (tryHotZone) {
             GameTrHotZone.NormRect nr = hz.activeZone();
             if (nr != null) {
-                int w = frameBitmap.getWidth();
-                int h = frameBitmap.getHeight();
-                int cx = Math.max(0, Math.min(w - 2, Math.round(nr.left * w)));
-                int cy = Math.max(0, Math.min(h - 2, Math.round(nr.top * h)));
-                int cw = Math.max(16, Math.min(w - cx, Math.round(nr.width() * w)));
-                int ch = Math.max(16, Math.min(h - cy, Math.round(nr.height() * h)));
+                int cx = Math.max(0, Math.min(fw - 2, Math.round(nr.left * fw)));
+                int cy = Math.max(0, Math.min(fh - 2, Math.round(nr.top * fh)));
+                int cw = Math.max(16, Math.min(fw - cx, Math.round(nr.width() * fw)));
+                int ch = Math.max(16, Math.min(fh - cy, Math.round(nr.height() * fh)));
                 Bitmap crop = Bitmap.createBitmap(frameBitmap, cx, cy, cw, ch);
                 try {
                     List<Rect> localMasks = new ArrayList<>();
@@ -910,17 +932,26 @@ public final class ScreenTrService extends Service {
                     GameTrOcr.Scan fastScan = GameTrOcr.scanBitmap(crop, localMasks);
                     if (fastScan.text != null && !fastScan.text.isEmpty()) {
                         fastScan.bounds.offset(cx, cy);
-                        hotZoneFastStreak++;
-                        return fastScan;
+                        for (int i = 0; i < fastScan.rawLines.size(); i++) {
+                            GameTrTextLayout.Line l = fastScan.rawLines.get(i);
+                            fastScan.rawLines.set(i, new GameTrTextLayout.Line(
+                                l.text, l.left + cx, l.top + cy, l.right + cx, l.bottom + cy));
+                        }
+                        fastScan = applyRegionFilter(fastScan, changedCells, false, false, fw, fh);
+                        if (fastScan.text != null && !fastScan.text.isEmpty()) {
+                            hotZoneFastStreak++;
+                            return fastScan;
+                        }
                     }
                 } finally {
                     crop.recycle();
                 }
             }
         }
-        // Full-frame OCR (either initial learning, periodic sanity check, or hot-zone miss fallback)
+        // Full-frame OCR (either initial learning, scene cut, or hot-zone miss fallback)
         hotZoneFastStreak = 0;
         GameTrOcr.Scan fullScan = GameTrOcr.scanBitmap(frameBitmap, masks);
+        fullScan = applyRegionFilter(fullScan, changedCells, sceneCut, forced, fw, fh);
         if (settings.adaptiveHotZone() && fullScan.text != null && !fullScan.text.isEmpty() && !fullScan.bounds.isEmpty()) {
             learnHotZoneFromHit(frameBitmap, fullScan.bounds, hz, pkgKey);
         }
@@ -1044,6 +1075,7 @@ public final class ScreenTrService extends Service {
         Image img = null;
         Bitmap bmp = null;
         boolean sceneCut = forced;
+        boolean[] changedCells = null;
         try {
             img = imageReader.acquireLatestImage();
             if (img == null) {
@@ -1060,12 +1092,15 @@ public final class ScreenTrService extends Service {
             final String pkgCheck = activePkgKey();
             final GameTrHotZone.NormRect activeNr = settings.adaptiveHotZone() ? hotZoneFor(pkgCheck).activeZone() : null;
             byte[] grid = sampleMaskedGrid(buf, w, h, rowStride, pixelStride, masks);
-            int diffState = forced ? 2 : diffGrid(lastGrid, grid, activeNr);
-            if (diffState == 0) {
+            GameTrRegionFilter.GridDiff gd = forced
+                ? new GameTrRegionFilter.GridDiff(2, null, 0)
+                : GameTrRegionFilter.diff(lastGrid, grid, activeNr);
+            if (gd.state == 0) {
                 flushPendingIfReady(forced);
                 return;
             }
-            sceneCut = (diffState == 2);
+            sceneCut = (gd.state == 2);
+            changedCells = gd.changedCells;
             lastGrid = grid;
 
             int rowPadding = rowStride - pixelStride * w;
@@ -1084,11 +1119,12 @@ public final class ScreenTrService extends Service {
         final Bitmap frameBitmap = bmp;
         final String pkgKey = activePkgKey();
         final boolean isSceneCut = sceneCut;
+        final boolean[] frameChangedCells = changedCells;
         busy = true;
         worker.execute(() -> {
             long started = SystemClock.uptimeMillis();
             try {
-                GameTrOcr.Scan scan = runAdaptiveOcr(frameBitmap, masks, forced, isSceneCut, pkgKey);
+                GameTrOcr.Scan scan = runAdaptiveOcr(frameBitmap, masks, frameChangedCells, forced, isSceneCut, pkgKey);
                 String english = GameTrOfflineText.fixOcrNoise(scan.text);
                 if (english.isEmpty()) {
                     return;
@@ -1235,41 +1271,7 @@ public final class ScreenTrService extends Service {
         }
     }
 
-    /**
-     * Returns 0 = static/no OCR needed, 1 = localized change (hot-zone OCR), 2 = large scene cut (full-frame OCR).
-     * Masks out subtle idle animations (particles, blinking cursor, water shimmer) so static screens stay locked.
-     */
-    private static int diffGrid(byte[] prev, byte[] curr, GameTrHotZone.NormRect hotZone) {
-        if (prev == null || curr == null || prev.length != curr.length) return 2;
-        final int cols = 32, rows = 48;
-        int fullDiff = 0;
-        int sceneDiff = 0;
-        int hzDiff = 0;
-        for (int r = 0; r < rows; r++) {
-            float fy = r / (float) rows;
-            boolean inRow = hotZone != null && fy >= hotZone.top && fy <= hotZone.bottom;
-            for (int c = 0; c < cols; c++) {
-                int i = r * cols + c;
-                if (prev[i] == -1 || curr[i] == -1) continue;
-                int d = Math.abs(prev[i] - curr[i]);
-                if (d >= 4) {
-                    fullDiff++;
-                    if (d >= 5) sceneDiff++;
-                    if (inRow) {
-                        float fx = c / (float) cols;
-                        if (fx >= hotZone.left && fx <= hotZone.right) {
-                            hzDiff++;
-                        }
-                    }
-                }
-            }
-        }
-        if (sceneDiff >= 70) return 2;
-        if (hotZone != null) {
-            return hzDiff >= 6 ? 1 : 0;
-        }
-        return fullDiff >= 18 ? 1 : 0;
-    }
+
 
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
@@ -1298,6 +1300,7 @@ public final class ScreenTrService extends Service {
         main.removeCallbacks(pollTask);
         if (online != null) online.cancel();
         if (mlKit != null) mlKit.close();
+        if (hyMt != null) hyMt.close();
         if (localLlm != null) localLlm.close();
         if (store != null) store.close();
         if (virtualDisplay != null) virtualDisplay.release();

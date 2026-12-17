@@ -75,6 +75,13 @@ final class TrSettings {
         ed.apply();
     }
 
+    /** One-time v0.3.2 migration: clears legacy hot-zones that may have included static top HUD strips. */
+    void migrateHotZoneV2() {
+        if (prefs.getBoolean("hz_v2_migrated", false)) return;
+        clearAllHotZones();
+        prefs.edit().putBoolean("hz_v2_migrated", true).apply();
+    }
+
     String subtitlePosition() {
         String v = prefs.getString("pos", POS_AUTO);
         if (POS_TOP.equals(v) || POS_BOTTOM.equals(v) || POS_CUSTOM.equals(v)) return v;
