@@ -73,7 +73,13 @@ final class HyMtTranslator {
             long mb = f.length() / (1024L * 1024L);
             status = "Hy-MT3 已就绪：" + f.getName() + "（" + mb + " MB · STQ1_0 NEON）";
         } else {
-            status = "未下载 Hy-MT3-1.8B-1.25bit（约 440 MB · 专用翻译/原生人名锁定）";
+            File part = new File(modelDir, MODEL_FILENAME + ".part");
+            if (part.isFile() && part.length() > 0L) {
+                long pmb = part.length() / (1024L * 1024L);
+                status = "Hy-MT3 已缓存 " + pmb + " MB（点「下载 440M」可断点续传）";
+            } else {
+                status = "未下载 Hy-MT3-1.8B-1.25bit（约 440 MB · 支持断点续传）";
+            }
         }
     }
 
@@ -94,7 +100,7 @@ final class HyMtTranslator {
                 boolean ok = false;
                 for (String urlStr : DOWNLOAD_URLS) {
                     try {
-                        long expected = downloadFile(urlStr, tmp, onUpdate);
+                        long expected = downloadFileResumable(urlStr, tmp, onUpdate);
                         if (tmp.isFile() && tmp.length() >= MIN_MODEL_BYTES
                                 && (expected <= 0L || tmp.length() == expected)) {
                             if (defaultModelFile.exists()) defaultModelFile.delete();
@@ -104,10 +110,13 @@ final class HyMtTranslator {
                             ok = true;
                             break;
                         }
-                        throw new IllegalStateException("文件不完整（已下 " + tmp.length() + " / 期望 " + expected + " 字节）");
+                        if (expected > 0L && tmp.isFile() && tmp.length() > expected) {
+                            tmp.delete();
+                        }
+                        throw new IllegalStateException("文件未下完（已下 " + (tmp.length() / (1024L * 1024L)) + " MB，可再次点击续传）");
                     } catch (Exception ex) {
                         lastErr = ex;
-                        if (tmp.exists()) tmp.delete();
+                        if (tmp.isFile() && tmp.length() == 0L) tmp.delete();
                     }
                 }
                 if (!ok) {
@@ -123,19 +132,64 @@ final class HyMtTranslator {
         });
     }
 
-    private long downloadFile(String urlStr, File target, Runnable onUpdate) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setInstanceFollowRedirects(true);
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
-        conn.setRequestProperty("User-Agent", "XC-GameTR/0.3");
+    private static long parseContentRangeTotal(String contentRange) {
+        if (contentRange == null) return -1L;
+        int slash = contentRange.lastIndexOf('/');
+        if (slash < 0 || slash >= contentRange.length() - 1) return -1L;
+        String tail = contentRange.substring(slash + 1).trim();
+        if (tail.isEmpty() || "*".equals(tail)) return -1L;
+        try { return Long.parseLong(tail); } catch (Exception ignored) { return -1L; }
+    }
+
+    private long downloadFileResumable(String urlStr, File target, Runnable onUpdate) throws Exception {
+        long existing = target.isFile() ? target.length() : 0L;
+        URL curUrl = new URL(urlStr);
+        HttpURLConnection conn = null;
         try {
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code);
-            long total = conn.getContentLengthLong();
-            long done = 0;
-            long lastUi = 0;
-            try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(target)) {
+            int code = -1;
+            for (int hop = 0; hop < 6; hop++) {
+                conn = (HttpURLConnection) curUrl.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setRequestProperty("User-Agent", "XC-GameTR/0.4");
+                if (existing > 0L) {
+                    conn.setRequestProperty("Range", "bytes=" + existing + "-");
+                }
+                code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.trim().isEmpty()) throw new IllegalStateException("重定向缺少地址");
+                    curUrl = new URL(curUrl, loc.trim());
+                    continue;
+                }
+                break;
+            }
+            if (conn == null) throw new IllegalStateException("重定向次数过多");
+            if (code == 416) {
+                long total = parseContentRangeTotal(conn.getHeaderField("Content-Range"));
+                if (total > 0L && existing == total) return total;
+                if (target.exists()) target.delete();
+                throw new IllegalStateException("续传偏移不匹配，已重置缓存，请重试");
+            }
+            boolean append = (code == 206 && existing > 0L);
+            if (code != 200 && !append) throw new IllegalStateException("HTTP " + code);
+            long total;
+            long done;
+            if (append) {
+                long crTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"));
+                long cl = conn.getContentLengthLong();
+                total = crTotal > 0L ? crTotal : (cl > 0L ? existing + cl : -1L);
+                done = existing;
+            } else {
+                total = conn.getContentLengthLong();
+                done = 0L;
+            }
+            String prefix = append ? "正在续传 Hy-MT3-1.25bit：" : "正在下载 Hy-MT3-1.25bit：";
+            long lastUi = 0L;
+            try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(target, append)) {
                 byte[] buf = new byte[65536];
                 int n;
                 while ((n = in.read(buf)) != -1) {
@@ -147,9 +201,9 @@ final class HyMtTranslator {
                         long mb = done / (1024L * 1024L);
                         if (total > 0) {
                             int pct = (int) Math.min(100, (done * 100L) / total);
-                            status = "正在下载 Hy-MT3-1.25bit：" + mb + " MB / " + (total / (1024L * 1024L)) + " MB（" + pct + "%）";
+                            status = prefix + mb + " MB / " + (total / (1024L * 1024L)) + " MB（" + pct + "%）";
                         } else {
-                            status = "正在下载 Hy-MT3-1.25bit：" + mb + " MB…";
+                            status = prefix + mb + " MB…";
                         }
                         if (onUpdate != null) onUpdate.run();
                     }
@@ -157,7 +211,7 @@ final class HyMtTranslator {
             }
             return total;
         } finally {
-            conn.disconnect();
+            if (conn != null) conn.disconnect();
         }
     }
 
@@ -168,6 +222,8 @@ final class HyMtTranslator {
         // Also clean up legacy 1.3 GB Q4 file if present
         File oldQ4 = new File(modelDir, "Hy-MT3-1.8B-Q4_K_M.gguf");
         if (oldQ4.isFile()) oldQ4.delete();
+        File part = new File(modelDir, MODEL_FILENAME + ".part");
+        if (part.isFile()) part.delete();
         refreshStatus(customPath);
         if (onUpdate != null) onUpdate.run();
     }
@@ -297,6 +353,9 @@ final class HyMtTranslator {
             .replace("<｜hy_begin▁of▁sentence｜>", "")
             .replace("<｜hy_User｜>", "")
             .replace("<｜hy_Assistant｜>", "")
+            .replace("\\r\\n", "\n")
+            .replace("\\n", "\n")
+            .replace("\\t", " ")
             .trim();
         if (GameTrOfflineText.isPromptLeak(s)) {
             StringBuilder kept = new StringBuilder();

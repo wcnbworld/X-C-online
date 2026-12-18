@@ -151,7 +151,7 @@ public final class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView verChip = makePill("v0.3.7", 0xFF1E3A5F, 0xFF7DD3FC);
+        TextView verChip = makePill("v0.4.0", 0xFF1E3A5F, 0xFF7DD3FC);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -190,7 +190,7 @@ public final class MainActivity extends Activity {
         LinearLayout engineCard = makeCard(root, "翻译引擎与加速");
         RadioGroup engineGroup = new RadioGroup(this);
         RadioButton rbHymt = makeRadio("Hy-MT3-1.8B-1.25bit 专精翻译（约 440 MB · STQ1_0 NEON）");
-        RadioButton rbQwen = makeRadio("Qwen2.5-0.5B 离线精翻（低内存 CPU · 约 500 MB）");
+        RadioButton rbQwen = makeRadio("Qwen2.5-1.5B 离线精翻（推荐 · 约 1.5 GB，兼容旧 0.5B）");
         RadioButton rbMlkit = makeRadio("ML Kit 极速离线（约 30 MB · 30–80 ms 刷菜单）");
         RadioButton rbOnline = makeRadio("在线云端（省流仅文字 + 缓存防卡顿）");
         engineGroup.addView(rbHymt);
@@ -407,7 +407,7 @@ public final class MainActivity extends Activity {
         modelBody.addView(qwenStatusText);
 
         LinearLayout qwenBtns = makeRow();
-        Button dlQwen = makeButton("下载 Qwen2.5", 0xFF0EA5E9);
+        Button dlQwen = makeButton("下载 1.5B", 0xFF0EA5E9);
         dlQwen.setOnClickListener(v -> localLlm.startDownload(() -> main.post(this::updateUiState)));
         Button importQwen = makeButton("导入 .task", 0xFF334155);
         importQwen.setOnClickListener(v -> pickLocalModel());

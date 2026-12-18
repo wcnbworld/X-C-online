@@ -16,18 +16,22 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Tier-2 high-accuracy on-device offline LLM translator backed by MediaPipe GenAI (tasks-genai 0.10.35)
- * running Qwen2.5-0.5B-Instruct Q8 (.task, ~500 MB) on memory-safe CPU backend with idle/low-memory release.
+ * running Qwen2.5-1.5B-Instruct Q8 (.task, ~1.5 GB) with backward-compatible fallback to existing 0.5B.
  */
 final class LocalLlmTranslator {
-    private static final String MODEL_FILENAME = "Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task";
+    private static final String MODEL_FILENAME = "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task";
+    private static final String LEGACY_MODEL_FILENAME = "Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task";
+    private static final long MIN_15B_BYTES = 1_000_000_000L;
+    private static final long MIN_ANY_MODEL_BYTES = 50_000_000L;
     private static final String[] DOWNLOAD_URLS = new String[] {
-        "https://hf-mirror.com/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/" + MODEL_FILENAME,
-        "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/" + MODEL_FILENAME
+        "https://hf-mirror.com/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/" + MODEL_FILENAME,
+        "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/" + MODEL_FILENAME
     };
 
     private final Context appContext;
     private final File modelDir;
     private final File defaultModelFile;
+    private final File legacyModelFile;
     private final ExecutorService dlExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "xc-qwen-download");
         t.setDaemon(true);
@@ -43,20 +47,31 @@ final class LocalLlmTranslator {
         this.appContext = context.getApplicationContext();
         this.modelDir = new File(appContext.getNoBackupFilesDir(), "litert-models");
         this.defaultModelFile = new File(modelDir, MODEL_FILENAME);
+        this.legacyModelFile = new File(modelDir, LEGACY_MODEL_FILENAME);
         refreshStatus("");
     }
 
     File activeModelFile(String customPath) {
         if (customPath != null && !customPath.trim().isEmpty()) {
             File f = new File(customPath.trim());
-            if (f.isFile() && f.length() > 50_000_000L) return f;
+            if (f.isFile() && f.length() > MIN_ANY_MODEL_BYTES) return f;
+        }
+        if (defaultModelFile.isFile() && defaultModelFile.length() >= MIN_15B_BYTES) {
+            return defaultModelFile;
+        }
+        if (legacyModelFile.isFile() && legacyModelFile.length() > MIN_ANY_MODEL_BYTES) {
+            return legacyModelFile;
         }
         return defaultModelFile;
     }
 
     boolean ready(String customPath) {
         File f = activeModelFile(customPath);
-        return f.isFile() && f.length() > 50_000_000L;
+        return f.isFile() && f.length() > MIN_ANY_MODEL_BYTES;
+    }
+
+    boolean hasDefault15B() {
+        return defaultModelFile.isFile() && defaultModelFile.length() >= MIN_15B_BYTES;
     }
 
     boolean downloading() { return downloading.get(); }
@@ -65,22 +80,34 @@ final class LocalLlmTranslator {
     void refreshStatus(String customPath) {
         if (downloading.get()) return;
         File f = activeModelFile(customPath);
-        if (f.isFile() && f.length() > 50_000_000L) {
+        if (f.isFile() && f.length() > MIN_ANY_MODEL_BYTES) {
             long mb = f.length() / (1024L * 1024L);
-            status = "Qwen2.5 已就绪：" + f.getName() + "（" + mb + " MB · 低内存 CPU 模式）";
+            if (f.equals(defaultModelFile)) {
+                status = "Qwen2.5-1.5B 已就绪：" + f.getName() + "（" + mb + " MB · 离线精翻）";
+            } else if (f.equals(legacyModelFile)) {
+                status = "当前使用旧版 0.5B（" + mb + " MB），点「下载 1.5B」可升级更高精度";
+            } else {
+                status = "Qwen2.5 已就绪：" + f.getName() + "（" + mb + " MB · 自定义）";
+            }
         } else {
-            status = "未下载 Qwen2.5-0.5B 轻量模型（约 500 MB · 懂游戏语境与OCR纠错）";
+            File part = new File(modelDir, MODEL_FILENAME + ".part");
+            if (part.isFile() && part.length() > 0L) {
+                long pmb = part.length() / (1024L * 1024L);
+                status = "Qwen2.5-1.5B 已缓存 " + pmb + " MB（点「下载 1.5B」可断点续传）";
+            } else {
+                status = "未下载 Qwen2.5-1.5B 精翻模型（约 1.5 GB · 支持断点续传）";
+            }
         }
     }
 
     void startDownload(Runnable onUpdate) {
-        if (ready("")) {
+        if (hasDefault15B()) {
             refreshStatus("");
             if (onUpdate != null) onUpdate.run();
             return;
         }
         if (!downloading.compareAndSet(false, true)) return;
-        status = "正在连接镜像下载 Qwen2.5-0.5B（约 500 MB）…";
+        status = "正在连接镜像下载 Qwen2.5-1.5B（约 1.5 GB）…";
         if (onUpdate != null) onUpdate.run();
         dlExecutor.execute(() -> {
             File tmp = new File(modelDir, MODEL_FILENAME + ".part");
@@ -90,18 +117,26 @@ final class LocalLlmTranslator {
                 boolean ok = false;
                 for (String urlStr : DOWNLOAD_URLS) {
                     try {
-                        downloadFile(urlStr, tmp, onUpdate);
-                        if (tmp.isFile() && tmp.length() > 50_000_000L) {
+                        long expected = downloadFileResumable(urlStr, tmp, onUpdate);
+                        if (tmp.isFile() && tmp.length() >= MIN_15B_BYTES
+                                && (expected <= 0L || tmp.length() == expected)) {
+                            close();
                             if (defaultModelFile.exists()) defaultModelFile.delete();
                             if (!tmp.renameTo(defaultModelFile)) {
                                 throw new IllegalStateException("模型文件落盘失败");
                             }
+                            if (legacyModelFile.isFile()) legacyModelFile.delete();
                             ok = true;
                             break;
                         }
+                        if (expected > 0L && tmp.isFile() && tmp.length() > expected) {
+                            tmp.delete();
+                        }
+                        throw new IllegalStateException("文件未下完（已下 " + (tmp.length() / (1024L * 1024L)) + " MB，可再次点击续传）");
                     } catch (Exception ex) {
                         lastErr = ex;
-                        if (tmp.exists()) tmp.delete();
+                        // Keep .part file for HTTP Range resume unless it is empty.
+                        if (tmp.isFile() && tmp.length() == 0L) tmp.delete();
                     }
                 }
                 if (!ok) {
@@ -111,26 +146,71 @@ final class LocalLlmTranslator {
                 refreshStatus("");
             } catch (Exception ex) {
                 downloading.set(false);
-                status = "Qwen2.5 下载失败：" + (ex.getMessage() == null ? "请检查网络或手动导入 .task 文件" : ex.getMessage());
+                status = "Qwen2.5-1.5B 下载失败：" + (ex.getMessage() == null ? "请检查网络或手动导入 .task 文件" : ex.getMessage());
             }
             if (onUpdate != null) onUpdate.run();
         });
     }
 
-    private void downloadFile(String urlStr, File target, Runnable onUpdate) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setInstanceFollowRedirects(true);
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
-        conn.setRequestProperty("User-Agent", "XC-GameTR/0.2");
+    private static long parseContentRangeTotal(String contentRange) {
+        if (contentRange == null) return -1L;
+        int slash = contentRange.lastIndexOf('/');
+        if (slash < 0 || slash >= contentRange.length() - 1) return -1L;
+        String tail = contentRange.substring(slash + 1).trim();
+        if (tail.isEmpty() || "*".equals(tail)) return -1L;
+        try { return Long.parseLong(tail); } catch (Exception ignored) { return -1L; }
+    }
+
+    private long downloadFileResumable(String urlStr, File target, Runnable onUpdate) throws Exception {
+        long existing = target.isFile() ? target.length() : 0L;
+        URL curUrl = new URL(urlStr);
+        HttpURLConnection conn = null;
         try {
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code);
-            long total = conn.getContentLengthLong();
-            long done = 0;
-            long lastUi = 0;
-            try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(target)) {
-                byte[] buf = new byte[32768];
+            int code = -1;
+            for (int hop = 0; hop < 6; hop++) {
+                conn = (HttpURLConnection) curUrl.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setRequestProperty("User-Agent", "XC-GameTR/0.4");
+                if (existing > 0L) {
+                    conn.setRequestProperty("Range", "bytes=" + existing + "-");
+                }
+                code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.trim().isEmpty()) throw new IllegalStateException("重定向缺少地址");
+                    curUrl = new URL(curUrl, loc.trim());
+                    continue;
+                }
+                break;
+            }
+            if (conn == null) throw new IllegalStateException("重定向次数过多");
+            if (code == 416) {
+                long total = parseContentRangeTotal(conn.getHeaderField("Content-Range"));
+                if (total > 0L && existing == total) return total;
+                if (target.exists()) target.delete();
+                throw new IllegalStateException("续传偏移不匹配，已重置缓存，请重试");
+            }
+            boolean append = (code == 206 && existing > 0L);
+            if (code != 200 && !append) throw new IllegalStateException("HTTP " + code);
+            long total;
+            long done;
+            if (append) {
+                long crTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"));
+                long cl = conn.getContentLengthLong();
+                total = crTotal > 0L ? crTotal : (cl > 0L ? existing + cl : -1L);
+                done = existing;
+            } else {
+                total = conn.getContentLengthLong();
+                done = 0L;
+            }
+            String prefix = append ? "正在续传 Qwen2.5-1.5B：" : "正在下载 Qwen2.5-1.5B：";
+            long lastUi = 0L;
+            try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(target, append)) {
+                byte[] buf = new byte[65536];
                 int n;
                 while ((n = in.read(buf)) != -1) {
                     out.write(buf, 0, n);
@@ -141,16 +221,17 @@ final class LocalLlmTranslator {
                         long mb = done / (1024L * 1024L);
                         if (total > 0) {
                             int pct = (int) Math.min(100, (done * 100L) / total);
-                            status = "正在下载 Qwen2.5-0.5B：" + mb + " MB / " + (total / (1024L * 1024L)) + " MB（" + pct + "%）";
+                            status = prefix + mb + " MB / " + (total / (1024L * 1024L)) + " MB（" + pct + "%）";
                         } else {
-                            status = "正在下载 Qwen2.5-0.5B：" + mb + " MB…";
+                            status = prefix + mb + " MB…";
                         }
                         if (onUpdate != null) onUpdate.run();
                     }
                 }
             }
+            return total;
         } finally {
-            conn.disconnect();
+            if (conn != null) conn.disconnect();
         }
     }
 
@@ -158,6 +239,9 @@ final class LocalLlmTranslator {
         if (downloading.get()) return;
         close();
         if (defaultModelFile.isFile()) defaultModelFile.delete();
+        if (legacyModelFile.isFile()) legacyModelFile.delete();
+        File part = new File(modelDir, MODEL_FILENAME + ".part");
+        if (part.isFile()) part.delete();
         refreshStatus(customPath);
         if (onUpdate != null) onUpdate.run();
     }
@@ -177,18 +261,18 @@ final class LocalLlmTranslator {
         }
     }
 
-    /** Uses CPU backend with compact maxTokens (160) to avoid GPU shader/VRAM spikes and LMK kills in games. */
+    /** Uses CPU backend with 256 maxTokens to prevent multi-line dialogue omission while avoiding GPU VRAM spikes. */
     private synchronized LlmInference ensureEngine(String customPath) {
         File f = activeModelFile(customPath);
-        if (!f.isFile() || f.length() < 50_000_000L) {
-            throw new IllegalStateException("请先下载或导入 Qwen2.5-0.5B (.task) 模型");
+        if (!f.isFile() || f.length() <= MIN_ANY_MODEL_BYTES) {
+            throw new IllegalStateException("请先下载或导入 Qwen2.5 (.task) 模型");
         }
         String path = f.getAbsolutePath();
         if (engine != null && path.equals(loadedPath)) return engine;
         close();
         LlmInference.LlmInferenceOptions cpuOpts = LlmInference.LlmInferenceOptions.builder()
             .setModelPath(path)
-            .setMaxTokens(160)
+            .setMaxTokens(256)
             .setPreferredBackend(LlmInference.Backend.CPU)
             .build();
         engine = LlmInference.createFromOptions(appContext, cpuOpts);

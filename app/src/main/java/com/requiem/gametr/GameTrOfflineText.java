@@ -28,6 +28,9 @@ final class GameTrOfflineText {
     private static final Pattern PIPE_INTERNAL = Pattern.compile("(?<=[A-Za-z])\\|(?=[A-Za-z])");
     private static final Pattern CONTRACTION_L = Pattern.compile("(?<=\\s|^)l('(m|ll|ve|d))\\b");
     private static final Pattern TRAILING_PUNCT = Pattern.compile("[.:!?]+$");
+    private static final Pattern DIGIT_ALPHA_MIX = Pattern.compile("\\b(?:[01568]+[A-Za-z]{2,}|[A-Za-z]{2,}[01568]+|[01568]{1,2}\\s+[a-z]{2,})\\b");
+    private static final Pattern DIGIT_SPLIT_PAIR = Pattern.compile("(?<=^|[\\s\"'(])([01568]{1,2})\\s+([A-Za-z]{2,})\\b");
+    private static final Pattern SAFE_NUMBER_UNIT = Pattern.compile("^\\d+(?:st|nd|rd|th|x|k|m|g|hp|mp|sp|xp|lv|lvl|px|dp|ms|mb|gb)$", Pattern.CASE_INSENSITIVE);
     private static volatile Set<String> cachedEnWords;
 
     static {
@@ -284,6 +287,7 @@ final class GameTrOfflineText {
      */
     static boolean needsPixelRetry(String text) {
         if (text == null || text.trim().isEmpty()) return false;
+        if (DIGIT_ALPHA_MIX.matcher(text).find()) return true;
         Set<String> words = enWords();
         if (words.isEmpty()) return false;
         Matcher m = ALPHA_RUN.matcher(text);
@@ -386,6 +390,7 @@ final class GameTrOfflineText {
         fixed = replaceRun(INTERNAL_ZERO, fixed, 'o');
 
         if (!words.isEmpty()) {
+            fixed = rejoinDigitFragments(fixed, words);
             fixed = rejoinFragments(fixed, words);
         }
 
@@ -398,7 +403,7 @@ final class GameTrOfflineText {
             if (replacement != null) {
                 replacement = applyCasing(token, replacement);
             } else if (!words.isEmpty()) {
-                replacement = repairTokenWithDict(token, lower, words);
+                replacement = repairTokenWithDict(token, lower, words, shouldCapitalizeAt(fixed, m.start()));
             }
             if (replacement != null) {
                 m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
@@ -408,6 +413,98 @@ final class GameTrOfflineText {
         }
         m.appendTail(sb);
         return sb.toString();
+    }
+
+    /** Rejoins digit-prefix OCR splits like "50 metime" -> "Sometime" when multi-digit restoration uniquely hits EN_WORDS. */
+    private static String rejoinDigitFragments(String line, Set<String> words) {
+        Matcher m = DIGIT_SPLIT_PAIR.matcher(line);
+        if (!m.find()) return line;
+        StringBuffer sb = new StringBuffer(line.length());
+        m.reset();
+        while (m.find()) {
+            String digits = m.group(1);
+            String tail = m.group(2);
+            String combined = (digits + tail).toLowerCase(Locale.ROOT);
+            String hit = repairMultiDigitToken(combined, words);
+            if (hit != null && hit.length() >= 4) {
+                String formatted = shouldCapitalizeAt(line, m.start())
+                    ? Character.toUpperCase(hit.charAt(0)) + hit.substring(1)
+                    : hit;
+                m.appendReplacement(sb, Matcher.quoteReplacement(formatted));
+            } else {
+                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0)));
+            }
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static boolean shouldCapitalizeAt(String line, int startIdx) {
+        for (int i = startIdx - 1; i >= 0; i--) {
+            char c = line.charAt(i);
+            if (Character.isWhitespace(c)) continue;
+            return c == '"' || c == '\'' || c == '.' || c == '!' || c == '?' || c == ':' || c == '(' || c == '[';
+        }
+        return true;
+    }
+
+    private static String repairMultiDigitToken(String lower, Set<String> words) {
+        if (lower == null || lower.length() < 3 || SAFE_NUMBER_UNIT.matcher(lower).matches()) return null;
+        int digitCount = 0;
+        int alphaCount = 0;
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if (c >= '0' && c <= '9') {
+                if (c != '0' && c != '1' && c != '5' && c != '6' && c != '8') return null;
+                digitCount++;
+            } else if (c >= 'a' && c <= 'z') {
+                alphaCount++;
+            } else {
+                return null;
+            }
+        }
+        if (digitCount == 0 || digitCount > 3 || alphaCount < 1) return null;
+        Set<String> hits = new LinkedHashSet<>();
+        char[] buf = lower.toCharArray();
+        expandDigitVariants(buf, 0, words, hits);
+        return hits.size() == 1 ? hits.iterator().next() : null;
+    }
+
+    private static void expandDigitVariants(char[] buf, int idx, Set<String> words, Set<String> hits) {
+        if (hits.size() > 1) return;
+        for (int i = idx; i < buf.length; i++) {
+            char c = buf[i];
+            if (c == '0') {
+                buf[i] = 'o';
+                expandDigitVariants(buf, i + 1, words, hits);
+                buf[i] = '0';
+                return;
+            } else if (c == '5') {
+                buf[i] = 's';
+                expandDigitVariants(buf, i + 1, words, hits);
+                buf[i] = '5';
+                return;
+            } else if (c == '6') {
+                buf[i] = 'g';
+                expandDigitVariants(buf, i + 1, words, hits);
+                buf[i] = '6';
+                return;
+            } else if (c == '8') {
+                buf[i] = 'b';
+                expandDigitVariants(buf, i + 1, words, hits);
+                buf[i] = '8';
+                return;
+            } else if (c == '1') {
+                buf[i] = 'l';
+                expandDigitVariants(buf, i + 1, words, hits);
+                buf[i] = 'i';
+                expandDigitVariants(buf, i + 1, words, hits);
+                buf[i] = '1';
+                return;
+            }
+        }
+        String cand = new String(buf);
+        if (words.contains(cand)) hits.add(cand);
     }
 
     /** Rejoins wide-tracked pixel-font word fragments (e.g. "upL i fting" -> "uplifting", "EncO ur aging" -> "Encouraging"). */
@@ -491,11 +588,18 @@ final class GameTrOfflineText {
         return out.toString();
     }
 
-    /** Repairs mid-word uppercase glitches or unambiguous visual OCR confusions (H<->W, rn->m, vv->w, cl->d, digits) using EN_WORDS. */
-    private static String repairTokenWithDict(String token, String lower, Set<String> words) {
+    /** Repairs mid-word uppercase glitches or unambiguous visual OCR confusions (H<->W, rn->m, vv->w, cl->d, multi-digits) using EN_WORDS. */
+    private static String repairTokenWithDict(String token, String lower, Set<String> words, boolean capIfDigitLead) {
         if (token.indexOf('\'') >= 0) return null;
         if (words.contains(lower)) {
             return hasMidWordUpper(token) ? applyCasing(token, lower) : null;
+        }
+        String multiDigitHit = repairMultiDigitToken(lower, words);
+        if (multiDigitHit != null) {
+            if (token.length() > 0 && token.charAt(0) >= '0' && token.charAt(0) <= '9' && capIfDigitLead) {
+                return Character.toUpperCase(multiDigitHit.charAt(0)) + multiDigitHit.substring(1);
+            }
+            return applyCasing(token, multiDigitHit);
         }
         if (token.length() < 4) return null;
         int alphaCount = 0;
@@ -621,10 +725,12 @@ final class GameTrOfflineText {
 
     private static final String[] PROMPT_LEAK_MARKERS = new String[] {
         "游戏英译中", "翻译器", "OCR错字", "自动修正OCR", "保留菜单选项",
-        "只输出自然简体中文", "仅输出译文", "不要解释", "将以下游戏英文",
-        "术语参考：", "请提供需要翻译", "请提供英文", "请输入需要翻译",
-        "需要翻译的英文", "<|im_", "<|endoftext|",
-        "参考下面的翻译", "将以下文本翻译为中文", "不要额外解释"
+        "只输出自然简体中文", "仅输出译文", "只输出译文", "输出译文", "不要解释",
+        "将以下游戏英文", "术语参考：", "请提供需要翻译", "请提供英文",
+        "请输入需要翻译", "需要翻译的英文", "<|im_", "<|endoftext|",
+        "参考下面的翻译", "将以下文本翻译为中文", "不要额外解释",
+        "翻译如下", "以下是翻译", "请翻译以下", "英文原文",
+        "translate the following", "only output the translation"
     };
 
     /** Returns true when a small local LLM echoed system/user prompt instructions or control tokens. */
@@ -653,12 +759,27 @@ final class GameTrOfflineText {
                 s = s.substring(0, nextTurn);
             }
         }
-        s = s.replace("<|im_end|>", "").replace("<|endoftext|>", "").trim();
+        s = s.replace("<|im_end|>", "").replace("<|endoftext|>", "");
+        // Unescape literal \n / \t sequences occasionally emitted by small local LLMs.
+        s = s.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", " ");
+        s = s.replace("\r\n", "\n").replace('\r', '\n').replaceAll("\n{3,}", "\n\n").trim();
         if (s.startsWith("```")) {
             s = s.replaceAll("^```[a-zA-Z]*\\s*", "").replaceAll("\\s*```$", "").trim();
         }
         s = s.replaceFirst("^(?:译文|翻译结果|翻译|中文)\\s*[:：]\\s*", "").trim();
-        if (isPromptLeak(s)) return "";
+        if (isPromptLeak(s)) {
+            StringBuilder kept = new StringBuilder();
+            for (String line : s.split("\n")) {
+                String t = line.trim();
+                if (t.isEmpty() || isPromptLeak(t)) continue;
+                t = t.replaceFirst("^(?:译文|翻译结果|翻译|中文)\\s*[:：]\\s*", "").trim();
+                if (t.isEmpty() || isPromptLeak(t)) continue;
+                if (kept.length() > 0) kept.append('\n');
+                kept.append(t);
+            }
+            s = kept.toString().trim();
+            if (s.isEmpty() || isPromptLeak(s)) return "";
+        }
         if (s.length() > 420) s = s.substring(0, 419).trim() + "…";
         return s;
     }

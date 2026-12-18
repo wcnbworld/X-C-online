@@ -90,4 +90,22 @@ public class GameTrOfflineTextTest {
         assertTrue(prompt.contains("sword 翻译成 大剑"));
         assertTrue(prompt.contains("Sephiroth 翻译成 Sephiroth"));
     }
+
+    @Test
+    public void repairsMultiDigitPixelOcrConfusions() {
+        assertEquals("\"Sometime in the past,", GameTrOfflineText.fixOcrNoise("\"50metime in the past,"));
+        assertEquals("\"Sometime in the past,", GameTrOfflineText.fixOcrNoise("\"50 metime in the past,"));
+        assertEquals("a lot of these", GameTrOfflineText.fixOcrNoise("a 10t of these"));
+        assertEquals("Something strange", GameTrOfflineText.fixOcrNoise("50mething strange"));
+        assertEquals("see something strange", GameTrOfflineText.fixOcrNoise("see 50mething strange"));
+        assertEquals("Deal 50hp damage on 1st turn", GameTrOfflineText.fixOcrNoise("Deal 50hp damage on 1st turn"));
+        assertTrue(GameTrOfflineText.needsPixelRetry("50metime in the past"));
+    }
+
+    @Test
+    public void unescapesLiteralNewlinesAndStripsMixedPromptLeakLines() {
+        assertEquals("第一行\n第二行", GameTrOfflineText.cleanLlmOutput("第一行\\n第二行"));
+        assertEquals("很久以前，族人开始分化。", GameTrOfflineText.cleanLlmOutput("将以下游戏英文译为简体中文，仅输出译文：\\n很久以前，族人开始分化。"));
+        assertEquals("很久以前", HyMtTranslator.cleanHyMtOutput("将以下文本翻译为中文，只输出译文：\\n很久以前"));
+    }
 }

@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Offline ML Kit Latin OCR with 0.70x bilinear RGB pixel-font retry and two-pass row-level fusion. */
+/** Offline ML Kit Latin OCR with 0.70x squeeze, white-text isolation pass, and row-level fusion. */
 final class GameTrOcr {
     private static final Pattern WORD_PATTERN = Pattern.compile("[A-Za-z]{2,}");
     private static final Pattern HUD_NOISE = Pattern.compile(
@@ -117,6 +117,25 @@ final class GameTrOcr {
         return new Scan(Tasks.await(client().process(InputImage.fromBitmap(bitmap, 0)), 4, TimeUnit.SECONDS));
     }
 
+    private static void scaleScanCoordinates(Scan scan, int origW, int origH, int scaledW, int scaledH) {
+        float invX = (float) origW / (float) Math.max(1, scaledW);
+        float invY = (float) origH / (float) Math.max(1, scaledH);
+        if (!scan.bounds.isEmpty()) {
+            scan.bounds.left = Math.max(0, Math.min(origW, Math.round(scan.bounds.left * invX)));
+            scan.bounds.top = Math.max(0, Math.min(origH, Math.round(scan.bounds.top * invY)));
+            scan.bounds.right = Math.max(scan.bounds.left + 1, Math.min(origW, Math.round(scan.bounds.right * invX)));
+            scan.bounds.bottom = Math.max(scan.bounds.top + 1, Math.min(origH, Math.round(scan.bounds.bottom * invY)));
+        }
+        for (int i = 0; i < scan.rawLines.size(); i++) {
+            GameTrTextLayout.Line l = scan.rawLines.get(i);
+            int left = Math.max(0, Math.min(origW, Math.round(l.left * invX)));
+            int top = Math.max(0, Math.min(origH, Math.round(l.top * invY)));
+            int right = Math.max(left + 1, Math.min(origW, Math.round(l.right * invX)));
+            int bottom = Math.max(top + 1, Math.min(origH, Math.round(l.bottom * invY)));
+            scan.rawLines.set(i, new GameTrTextLayout.Line(l.text, left, top, right, bottom));
+        }
+    }
+
     private static Scan pixelSqueeze(Bitmap source) throws Exception {
         final float ratioX = 0.70f;
         int w = source.getWidth(), h = source.getHeight();
@@ -124,21 +143,85 @@ final class GameTrOcr {
         Bitmap squeezed = Bitmap.createScaledBitmap(source, squeezedW, h, true);
         try {
             Scan scan = read(squeezed);
-            float invX = (float) w / (float) squeezedW;
-            if (!scan.bounds.isEmpty()) {
-                scan.bounds.left = Math.max(0, Math.min(w, Math.round(scan.bounds.left * invX)));
-                scan.bounds.right = Math.max(scan.bounds.left + 1, Math.min(w, Math.round(scan.bounds.right * invX)));
-            }
-            for (int i = 0; i < scan.rawLines.size(); i++) {
-                GameTrTextLayout.Line l = scan.rawLines.get(i);
-                int left = Math.max(0, Math.min(w, Math.round(l.left * invX)));
-                int right = Math.max(left + 1, Math.min(w, Math.round(l.right * invX)));
-                scan.rawLines.set(i, new GameTrTextLayout.Line(l.text, left, l.top, right, l.bottom));
-            }
+            scaleScanCoordinates(scan, w, h, squeezedW, h);
             return scan;
         } finally {
             if (squeezed != source) squeezed.recycle();
         }
+    }
+
+    /**
+     * Isolates bright low-saturation white/light-gray dialogue text onto a pure white canvas
+     * (black text on white background) with 1.55x x 2.0x bilinear upscale, erasing busy brick/bookshelf
+     * pixel-art backgrounds that cause ML Kit to misread letters like "Sometime" as "50...".
+     */
+    private static Scan whiteTextPass(Bitmap source) throws Exception {
+        int w = source.getWidth(), h = source.getHeight();
+        if (w < 16 || h < 16) return null;
+        int total = w * h;
+        int[] px = new int[total];
+        source.getPixels(px, 0, w, 0, 0, w, h);
+        int textPixels = 0;
+        for (int i = 0; i < total; i++) {
+            int c = px[i];
+            int r = (c >> 16) & 255;
+            int g = (c >> 8) & 255;
+            int b = c & 255;
+            int maxC = Math.max(r, Math.max(g, b));
+            int minC = Math.min(r, Math.min(g, b));
+            int luma = (r * 3 + g * 6 + b) / 10;
+            if (luma >= 195 && (maxC - minC) <= 55) {
+                px[i] = Color.BLACK;
+                textPixels++;
+            } else {
+                px[i] = Color.WHITE;
+            }
+        }
+        // Skip if virtually no white text exists or if the frame itself is a bright white page.
+        if (textPixels < 16 || textPixels > (total * 45) / 100) {
+            return null;
+        }
+        Bitmap bw = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        bw.setPixels(px, 0, w, 0, 0, w, h);
+        Bitmap scaled = null;
+        try {
+            float sx = 1.55f;
+            float sy = 2.00f;
+            int maxScaled = 2200;
+            int sw = Math.max(1, Math.round(w * sx));
+            int sh = Math.max(1, Math.round(h * sy));
+            if (sw > maxScaled || sh > maxScaled) {
+                float down = maxScaled / (float) Math.max(sw, sh);
+                sw = Math.max(1, Math.round(sw * down));
+                sh = Math.max(1, Math.round(sh * down));
+            }
+            scaled = Bitmap.createScaledBitmap(bw, sw, sh, true);
+            Scan scan = read(scaled);
+            scaleScanCoordinates(scan, w, h, sw, sh);
+            return scan;
+        } finally {
+            if (scaled != null && scaled != bw) scaled.recycle();
+            bw.recycle();
+        }
+    }
+
+    private static Scan fuseBest(Scan base, Scan candidate) {
+        if (candidate == null || candidate.text.isEmpty()) return base;
+        if (base == null || base.text.isEmpty()) return candidate;
+        Scan fused = (!base.rawLines.isEmpty() && !candidate.rawLines.isEmpty())
+            ? new Scan(GameTrTextLayout.fuseLines(base.rawLines, candidate.rawLines))
+            : candidate;
+        int baseScore = GameTrOfflineText.readabilityScore(GameTrOfflineText.fixOcrNoise(base.text));
+        int fusedScore = GameTrOfflineText.readabilityScore(GameTrOfflineText.fixOcrNoise(fused.text));
+        int candScore = GameTrOfflineText.readabilityScore(GameTrOfflineText.fixOcrNoise(candidate.text));
+        if (!fused.text.isEmpty() && fusedScore >= candScore
+                && (fusedScore > baseScore || (fusedScore == baseScore && fused.rawLines.size() > base.rawLines.size()))) {
+            return fused;
+        }
+        if (candScore > baseScore || (candScore == baseScore && candidate.rawLines.size() > base.rawLines.size())) {
+            return candidate;
+        }
+        return base;
     }
 
     /** Masks overlay rects (subtitle bar + orb) in-place on a mutable bitmap, then runs OCR + pixel-font fusion. */
@@ -154,19 +237,13 @@ final class GameTrOcr {
         Scan scan = read(mutableScreen);
         if (!scan.text.isEmpty() && (scan.uncertain || GameTrOfflineText.needsPixelRetry(scan.text))) {
             Scan squeezed = pixelSqueeze(mutableScreen);
-            if (!squeezed.text.isEmpty()) {
-                Scan fused = (!scan.rawLines.isEmpty() && !squeezed.rawLines.isEmpty())
-                    ? new Scan(GameTrTextLayout.fuseLines(scan.rawLines, squeezed.rawLines))
-                    : squeezed;
-                int baseScore = GameTrOfflineText.readabilityScore(GameTrOfflineText.fixOcrNoise(scan.text));
-                int fusedScore = GameTrOfflineText.readabilityScore(GameTrOfflineText.fixOcrNoise(fused.text));
-                int squeezedScore = GameTrOfflineText.readabilityScore(GameTrOfflineText.fixOcrNoise(squeezed.text));
-                if (!fused.text.isEmpty() && fusedScore >= squeezedScore && (fusedScore > baseScore || (fusedScore == baseScore && fused.rawLines.size() > scan.rawLines.size()))) {
-                    scan = fused;
-                } else if (squeezedScore > baseScore) {
-                    scan = squeezed;
-                }
-            }
+            scan = fuseBest(scan, squeezed);
+        }
+        if (scan.text.isEmpty() || scan.uncertain
+                || GameTrOfflineText.needsPixelRetry(scan.text)
+                || GameTrOfflineText.needsPixelRetry(GameTrOfflineText.fixOcrNoise(scan.text))) {
+            Scan white = whiteTextPass(mutableScreen);
+            scan = fuseBest(scan, white);
         }
         return scan;
     }

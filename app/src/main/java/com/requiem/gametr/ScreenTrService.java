@@ -14,9 +14,12 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -127,6 +130,8 @@ public final class ScreenTrService extends Service {
     private LinearLayout historyPanel;
     private TextView historyBodyView;
     private WindowManager.LayoutParams historyParams;
+
+    private RegionSelectView regionSelectView;
 
     private LinearLayout subtitleCard;
     private LinearLayout subtitleHeader;
@@ -276,6 +281,7 @@ public final class ScreenTrService extends Service {
                 try { wm.updateViewLayout(orbView, orbParams); } catch (Exception ignored) { }
             }
             hideOrbMenu();
+            hideRegionSelector();
             forceNext = true;
         }
     }
@@ -334,6 +340,10 @@ public final class ScreenTrService extends Service {
         return (lastForegroundPkg == null || lastForegroundPkg.isEmpty()) ? "_global" : lastForegroundPkg;
     }
 
+    private GameTrHotZone.NormRect activeManualRegion(String pkgKey) {
+        return GameTrHotZone.NormRect.parse(settings.manualRegionForPkg(pkgKey));
+    }
+
     private synchronized GameTrHotZone hotZoneFor(String pkgKey) {
         GameTrHotZone hz = hotZones.get(pkgKey);
         if (hz == null) {
@@ -364,6 +374,7 @@ public final class ScreenTrService extends Service {
             if (subtitleCard != null) subtitleCard.setVisibility(View.GONE);
             hideOrbMenu();
             hideHistoryPanel();
+            hideRegionSelector();
             lastGrid = null;
             regionFilter.reset();
             liveStatus = "待机中（等待进入白名单应用）";
@@ -638,6 +649,24 @@ public final class ScreenTrService extends Service {
         bg.setStroke(Math.max(2, Math.round(1.2f * density)), 0x6638BDF8);
         orbMenuView.setBackground(bg);
 
+        GameTrHotZone.NormRect curManual = activeManualRegion(activePkgKey());
+        addOrbMenuItem(curManual != null ? "重新框选识别范围" : "框选识别范围（测试/锁定）", () -> {
+            hideOrbMenu();
+            showRegionSelector();
+        });
+        if (curManual != null) {
+            addOrbMenuItem("清除框选范围（恢复全屏）", () -> {
+                settings.clearManualRegionForPkg(activePkgKey());
+                lastGrid = null;
+                hotZoneFastStreak = 0;
+                regionFilter.reset();
+                forceNext = true;
+                synchronized (recentSources) { recentSources.clear(); }
+                pendingEnglish = "";
+                liveStatus = "已清除框选范围，恢复全屏识别";
+                hideOrbMenu();
+            });
+        }
         addOrbMenuItem("立即重扫当前画面", () -> {
             paused = false;
             if (orbView != null) {
@@ -700,7 +729,7 @@ public final class ScreenTrService extends Service {
         );
         orbMenuParams.gravity = Gravity.TOP | Gravity.END;
         orbMenuParams.x = orbParams.x + orbParams.width + Math.round(8 * density);
-        orbMenuParams.y = Math.max(Math.round(48 * density), Math.min(screenH - Math.round(280 * density), orbParams.y));
+        orbMenuParams.y = Math.max(Math.round(48 * density), Math.min(Math.max(Math.round(48 * density), screenH - Math.round(340 * density)), orbParams.y));
         try { wm.addView(orbMenuView, orbMenuParams); } catch (Exception ignored) { orbMenuView = null; }
     }
 
@@ -809,6 +838,41 @@ public final class ScreenTrService extends Service {
         }
     }
 
+    private void showRegionSelector() {
+        hideRegionSelector();
+        hideHistoryPanel();
+        if (subtitleCard != null) subtitleCard.setVisibility(View.GONE);
+        if (orbView != null) orbView.setVisibility(View.GONE);
+        regionSelectView = new RegionSelectView(this, activeManualRegion(activePkgKey()));
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        );
+        lp.gravity = Gravity.TOP | Gravity.START;
+        try {
+            wm.addView(regionSelectView, lp);
+            liveStatus = "请拖动框选识别区域（轻点取消）";
+        } catch (Exception ignored) {
+            regionSelectView = null;
+            if (orbView != null && inTargetApp) orbView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void hideRegionSelector() {
+        if (regionSelectView != null) {
+            try { wm.removeView(regionSelectView); } catch (Exception ignored) { }
+            regionSelectView = null;
+        }
+        if (orbView != null && running && inTargetApp) {
+            orbView.setVisibility(View.VISIBLE);
+        }
+    }
+
     private void recordHistory(String tag, String zh, String en) {
         String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
         synchronized (history) {
@@ -914,6 +978,33 @@ public final class ScreenTrService extends Service {
             boolean forced, boolean sceneCut, String pkgKey) throws Exception {
         int fw = frameBitmap.getWidth();
         int fh = frameBitmap.getHeight();
+        GameTrHotZone.NormRect manualNr = activeManualRegion(pkgKey);
+        if (manualNr != null) {
+            int cx = Math.max(0, Math.min(fw - 2, Math.round(manualNr.left * fw)));
+            int cy = Math.max(0, Math.min(fh - 2, Math.round(manualNr.top * fh)));
+            int cw = Math.max(16, Math.min(fw - cx, Math.round(manualNr.width() * fw)));
+            int ch = Math.max(16, Math.min(fh - cy, Math.round(manualNr.height() * fh)));
+            Bitmap crop = Bitmap.createBitmap(frameBitmap, cx, cy, cw, ch);
+            try {
+                List<Rect> localMasks = new ArrayList<>();
+                for (Rect r : masks) {
+                    Rect shifted = new Rect(r.left - cx, r.top - cy, r.right - cx, r.bottom - cy);
+                    if (shifted.intersect(0, 0, cw, ch)) localMasks.add(shifted);
+                }
+                GameTrOcr.Scan manualScan = GameTrOcr.scanBitmap(crop, localMasks);
+                if (!manualScan.bounds.isEmpty()) {
+                    manualScan.bounds.offset(cx, cy);
+                }
+                for (int i = 0; i < manualScan.rawLines.size(); i++) {
+                    GameTrTextLayout.Line l = manualScan.rawLines.get(i);
+                    manualScan.rawLines.set(i, new GameTrTextLayout.Line(
+                        l.text, l.left + cx, l.top + cy, l.right + cx, l.bottom + cy));
+                }
+                return manualScan;
+            } finally {
+                crop.recycle();
+            }
+        }
         GameTrHotZone hz = hotZoneFor(pkgKey);
         boolean tryHotZone = settings.adaptiveHotZone() && !forced && !sceneCut && hz.hasActiveZone();
         if (tryHotZone) {
@@ -1076,7 +1167,8 @@ public final class ScreenTrService extends Service {
             rememberRecentSource(english);
             long elapsed = SystemClock.uptimeMillis() - started;
             String tag = hitCache ? "缓存" : (fallbackUsed ? "在线兜底" : engineShortName(engine));
-            String zoneTag = (settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "";
+            boolean hasManual = activeManualRegion(activePkgKey()) != null;
+            String zoneTag = hasManual ? " · 框选区" : ((settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "");
             liveStatus = tag + zoneTag + " · " + elapsed + " ms · 缓存 " + store.size() + " 条";
             recordHistory(tag, translated, english);
             showSubtitle(translated, english, bounds, true);
@@ -1109,7 +1201,10 @@ public final class ScreenTrService extends Service {
             int h = img.getHeight();
 
             final String pkgCheck = activePkgKey();
-            final GameTrHotZone.NormRect activeNr = settings.adaptiveHotZone() ? hotZoneFor(pkgCheck).activeZone() : null;
+            final GameTrHotZone.NormRect manualNr = activeManualRegion(pkgCheck);
+            final GameTrHotZone.NormRect activeNr = manualNr != null
+                ? manualNr
+                : (settings.adaptiveHotZone() ? hotZoneFor(pkgCheck).activeZone() : null);
             byte[] grid = sampleMaskedGrid(buf, w, h, rowStride, pixelStride, masks);
             GameTrRegionFilter.GridDiff gd = forced
                 ? new GameTrRegionFilter.GridDiff(2, null, 0)
@@ -1338,6 +1433,7 @@ public final class ScreenTrService extends Service {
         if (projection != null) projection.stop();
         hideOrbMenu();
         hideHistoryPanel();
+        hideRegionSelector();
         if (orbView != null) { try { wm.removeView(orbView); } catch (Exception ignored) { } }
         if (subtitleCard != null) { try { wm.removeView(subtitleCard); } catch (Exception ignored) { } }
         worker.shutdownNow();
@@ -1346,6 +1442,123 @@ public final class ScreenTrService extends Service {
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
+
+    /** Full-screen translucent drag overlay for selecting a custom OCR recognition rectangle. */
+    private final class RegionSelectView extends View {
+        private final Paint scrimPaint = new Paint();
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint prevBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint hintBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint hintTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final GameTrHotZone.NormRect existing;
+        private float startX, startY, curX, curY;
+        private boolean dragging = false;
+
+        RegionSelectView(Context context, GameTrHotZone.NormRect existing) {
+            super(context);
+            this.existing = existing;
+            scrimPaint.setColor(0x88000000);
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setColor(0xFF38BDF8);
+            borderPaint.setStrokeWidth(Math.max(3f, 2.5f * density));
+            prevBorderPaint.setStyle(Paint.Style.STROKE);
+            prevBorderPaint.setColor(0x99FBBF24);
+            prevBorderPaint.setStrokeWidth(Math.max(2f, 1.8f * density));
+            hintBgPaint.setColor(0xDD0F172A);
+            hintTextPaint.setColor(Color.WHITE);
+            hintTextPaint.setTextSize(13.5f * density);
+            hintTextPaint.setTextAlign(Paint.Align.CENTER);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            if (dragging) {
+                float l = Math.max(0f, Math.min(startX, curX));
+                float t = Math.max(0f, Math.min(startY, curY));
+                float r = Math.min(w, Math.max(startX, curX));
+                float b = Math.min(h, Math.max(startY, curY));
+                canvas.drawRect(0, 0, w, t, scrimPaint);
+                canvas.drawRect(0, b, w, h, scrimPaint);
+                canvas.drawRect(0, t, l, b, scrimPaint);
+                canvas.drawRect(r, t, w, b, scrimPaint);
+                canvas.drawRect(l, t, r, b, borderPaint);
+                int pctW = Math.round(((r - l) * 100f) / w);
+                int pctH = Math.round(((b - t) * 100f) / h);
+                String dim = pctW + "% × " + pctH + "%";
+                float tx = (l + r) * 0.5f;
+                float ty = Math.max(36f * density, t - 10f * density);
+                canvas.drawText(dim, tx, ty, hintTextPaint);
+            } else {
+                canvas.drawRect(0, 0, w, h, scrimPaint);
+                if (existing != null) {
+                    canvas.drawRect(
+                        existing.left * w, existing.top * h,
+                        existing.right * w, existing.bottom * h,
+                        prevBorderPaint
+                    );
+                }
+            }
+            String tip = "按住并拖动框选识别区域（松手生效 · 轻点取消）";
+            float padX = 16f * density;
+            float tw = hintTextPaint.measureText(tip);
+            float boxL = Math.max(8f * density, (w - tw) * 0.5f - padX);
+            float boxR = Math.min(w - 8f * density, (w + tw) * 0.5f + padX);
+            float boxT = 44f * density;
+            float boxB = boxT + 34f * density;
+            canvas.drawRoundRect(new RectF(boxL, boxT, boxR, boxB), 16f * density, 16f * density, hintBgPaint);
+            canvas.drawText(tip, w * 0.5f, boxT + 22f * density, hintTextPaint);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return true;
+            switch (e.getAction()) {
+                case MotionEvent.ACTION_DOWN:
+                    startX = curX = e.getX();
+                    startY = curY = e.getY();
+                    dragging = true;
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    curX = e.getX();
+                    curY = e.getY();
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    curX = e.getX();
+                    curY = e.getY();
+                    dragging = false;
+                    float l = Math.max(0f, Math.min(startX, curX)) / (float) w;
+                    float t = Math.max(0f, Math.min(startY, curY)) / (float) h;
+                    float r = Math.min(w, Math.max(startX, curX)) / (float) w;
+                    float b = Math.min(h, Math.max(startY, curY)) / (float) h;
+                    GameTrHotZone.NormRect nr = new GameTrHotZone.NormRect(l, t, r, b);
+                    hideRegionSelector();
+                    if (nr.isValid()) {
+                        settings.setManualRegionForPkg(activePkgKey(), nr.serialize());
+                        paused = false;
+                        lastGrid = null;
+                        hotZoneFastStreak = 0;
+                        regionFilter.reset();
+                        synchronized (recentSources) { recentSources.clear(); }
+                        pendingEnglish = "";
+                        forceNext = true;
+                        liveStatus = "已锁定框选区，正在立即识别…";
+                    } else {
+                        liveStatus = "已取消框选";
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    hideRegionSelector();
+                    liveStatus = "已取消框选";
+                    return true;
+                default:
+                    return true;
+            }
+        }
+    }
 
     /** ScrollView capped to a configurable max height so short lines stay compact while long text scrolls. */
     private static final class MaxHeightScrollView extends ScrollView {

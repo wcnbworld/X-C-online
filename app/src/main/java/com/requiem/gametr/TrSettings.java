@@ -9,7 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Persistent settings for X-C GameTR standalone translator (v0.2.0). */
+/** Persistent settings for X-C GameTR standalone translator (v0.4.0). */
 final class TrSettings {
     static final String ENGINE_HYMT = "hymt";
     static final String ENGINE_QWEN = "qwen";
@@ -73,6 +73,24 @@ final class TrSettings {
             if (k != null && k.startsWith("hz_")) ed.remove(k);
         }
         ed.apply();
+    }
+
+    String manualRegionForPkg(String pkg) {
+        String key = "mr_" + (pkg == null || pkg.isEmpty() ? "_global" : pkg);
+        return prefs.getString(key, "");
+    }
+
+    void setManualRegionForPkg(String pkg, String serialized) {
+        String key = "mr_" + (pkg == null || pkg.isEmpty() ? "_global" : pkg);
+        if (serialized == null || serialized.isEmpty()) {
+            prefs.edit().remove(key).apply();
+        } else {
+            prefs.edit().putString(key, serialized).apply();
+        }
+    }
+
+    void clearManualRegionForPkg(String pkg) {
+        setManualRegionForPkg(pkg, "");
     }
 
     /** One-time v0.3.2 migration: clears legacy hot-zones that may have included static top HUD strips. */
