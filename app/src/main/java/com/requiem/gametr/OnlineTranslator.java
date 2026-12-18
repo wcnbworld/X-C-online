@@ -47,7 +47,7 @@ final class OnlineTranslator {
             return translateFreeOnline(english, glossary, settings.preserveProperNouns());
         }
         String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n'));
-        String system = "游戏英译中，自动修正OCR错字和断行，选项分行。只输出自然简体中文译文，无有效英文输出[SILENT]。";
+        String system = "游戏英译中，自动修正OCR错字和断行，同一句话连贯译成一段不要逐行拆断，菜单选项保持分行。只输出自然简体中文译文，无有效英文输出[SILENT]。";
         Map<String, String> effectiveGlossary =
             GameTrOfflineText.buildEffectiveGlossary(cleaned, glossary, settings.preserveProperNouns());
         if (!effectiveGlossary.isEmpty()) {

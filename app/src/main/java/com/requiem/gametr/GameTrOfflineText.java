@@ -784,6 +784,97 @@ final class GameTrOfflineText {
         return s;
     }
 
+    private static final Pattern ALNUM_TOKEN = Pattern.compile("[A-Za-z0-9]{2,}");
+    private static final Pattern REPEAT_LOOP = Pattern.compile("(.{2,10})\\1{3,}");
+
+    /**
+     * Detects garbled, mojibake, hallucinated-ASCII, severely truncated, or looping offline LLM translations
+     * (e.g. "Wo 0dayĠè®\uFFFD划中的" or "Nao the S1TomehR%, H3FR") so caller can auto-fallback to online translation.
+     */
+    static boolean isGarbledTranslation(String sourceEn, String translatedZh) {
+        if (translatedZh == null || translatedZh.trim().isEmpty()) return true;
+        String zh = translatedZh.trim();
+        String src = sourceEn == null ? "" : sourceEn;
+        String srcLower = src.toLowerCase(Locale.ROOT);
+
+        int cjkCount = 0;
+        int foreignMojibake = 0;
+        for (int i = 0; i < zh.length(); i++) {
+            char c = zh.charAt(i);
+            if (c == '\uFFFD') return true;
+            if (c < 0x20 && c != '\n' && c != '\t') return true;
+            if (c == '\u0120' || c == '\u010A') return true; // GPT/Qwen BPE space/newline glyph leak
+            if (c >= 0x4E00 && c <= 0x9FFF) {
+                cjkCount++;
+            } else if ((c >= 0x00C0 && c <= 0x024F) // Latin-1/Ext mojibake (è, ®, Ġ, etc.)
+                    || (c >= 0x0400 && c <= 0x052F) // Cyrillic
+                    || (c >= 0x0600 && c <= 0x06FF) // Arabic
+                    || (c >= 0x0E00 && c <= 0x0E7F) // Thai
+                    || (c >= 0xAC00 && c <= 0xD7AF)) { // Hangul
+                if (src.indexOf(c) < 0) foreignMojibake++;
+            }
+        }
+        if (foreignMojibake >= 1) return true;
+        if (REPEAT_LOOP.matcher(zh).find()) return true;
+
+        int hallucinatedMixed = 0;
+        int foreignAsciiWords = 0;
+        Matcher tm = ALNUM_TOKEN.matcher(zh);
+        while (tm.find()) {
+            String tok = tm.group();
+            String lo = tok.toLowerCase(Locale.ROOT);
+            if (srcLower.contains(lo)) continue;
+            boolean hasLetter = false, hasDigit = false;
+            for (int i = 0; i < tok.length(); i++) {
+                char c = tok.charAt(i);
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) hasLetter = true;
+                else if (c >= '0' && c <= '9') hasDigit = true;
+            }
+            if (hasLetter && hasDigit) {
+                hallucinatedMixed++;
+            } else if (hasLetter && tok.length() >= 3 && !lo.equals("hp") && !lo.equals("mp") && !lo.equals("exp")) {
+                foreignAsciiWords++;
+            }
+        }
+        if (hallucinatedMixed >= 1) return true;
+        if (foreignAsciiWords >= 2) return true;
+
+        int srcWords = 0;
+        Matcher wm = ALPHA_RUN.matcher(src);
+        while (wm.find()) {
+            if (wm.group().length() >= 2) srcWords++;
+        }
+        if (srcWords >= 3 && cjkCount < 2) return true;
+        if (srcWords >= 8 && cjkCount < 4) return true;
+        return false;
+    }
+
+    /**
+     * When the merged English input is a single continuous paragraph (no line breaks),
+     * collapses accidental line breaks in the translated Chinese so sentences read smoothly.
+     */
+    static String joinSingleParagraphTranslation(String sourceEn, String translatedZh) {
+        if (translatedZh == null) return "";
+        String zh = translatedZh.trim();
+        if (zh.isEmpty() || !zh.contains("\n")) return zh;
+        if (sourceEn != null && sourceEn.trim().contains("\n")) return zh;
+        String[] parts = zh.split("\n+");
+        StringBuilder sb = new StringBuilder(zh.length());
+        for (String raw : parts) {
+            String p = raw.trim();
+            if (p.isEmpty()) continue;
+            if (sb.length() > 0) {
+                char prev = sb.charAt(sb.length() - 1);
+                char next = p.charAt(0);
+                boolean prevLatin = (prev >= 'A' && prev <= 'Z') || (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9');
+                boolean nextLatin = (next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') || (next >= '0' && next <= '9');
+                if (prevLatin && nextLatin) sb.append(' ');
+            }
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
     private static final Set<String> PROPER_NOUN_STOP = new HashSet<>(java.util.Arrays.asList(
         "i", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
         "january", "february", "march", "april", "may", "june", "july", "august",

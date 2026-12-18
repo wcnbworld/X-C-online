@@ -140,9 +140,9 @@ final class GameTrTextLayout {
             Paragraph p=paragraphs.get(i);
             Line a=p.tail;
             int h=Math.max(a.height(),b.height()), gap=b.top-a.bottom;
-            if(sameRow(a,b) || gap < -h*.25f || gap>h*1.15f || Math.min(a.height(),b.height())<h*.62f) continue;
+            if(sameRow(a,b) || gap < -h*.25f || gap>h*2.30f || Math.min(a.height(),b.height())<h*.55f) continue;
             int offset=Math.min(Math.abs(a.left-b.left),Math.abs(a.left+a.right-b.left-b.right)/2);
-            if(offset>h*1.5f || Math.min(a.right,b.right)<=Math.max(a.left,b.left)) continue;
+            if(offset>h*2.0f || Math.min(a.right,b.right)<=Math.max(a.left,b.left)) continue;
             if(!vertical(a,b)) continue;
             int weight=offset+Math.abs(gap);
             if(weight<score){best=p;score=weight;}
@@ -160,8 +160,9 @@ final class GameTrTextLayout {
         if(CONTINUES.matcher(prev).matches()) return true;
         if(menu(prev) || menu(next) && !STARTS_LETTER.matcher(next).matches()) return false;
         boolean bothAllCaps = isAllCapsText(prev) && isAllCapsText(next) && wordCount(prev) >= 2;
-        return STARTS_LETTER.matcher(next).matches() || prev.endsWith(",") || bothAllCaps ||
-            (!isStandaloneButton(prev) && !isStandaloneButton(next) && wordCount(prev)>=3);
+        boolean unclosedQuote = (countChar(prev, '"') % 2 == 1) || (prev.startsWith(""") && !prev.endsWith("""));
+        return STARTS_LETTER.matcher(next).matches() || prev.endsWith(",") || bothAllCaps || unclosedQuote ||
+            (!isStandaloneButton(prev) && !isStandaloneButton(next) && wordCount(prev)>=2);
     }
 
     /**
@@ -278,6 +279,12 @@ final class GameTrTextLayout {
             if (c >= 'A' && c <= 'Z') upper++;
         }
         return upper >= 2;
+    }
+
+    private static int countChar(String s, char ch) {
+        int c = 0;
+        for (int i = 0; i < s.length(); i++) if (s.charAt(i) == ch) c++;
+        return c;
     }
 
     private static int wordCount(String s) {

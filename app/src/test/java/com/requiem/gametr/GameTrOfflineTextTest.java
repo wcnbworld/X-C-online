@@ -108,4 +108,27 @@ public class GameTrOfflineTextTest {
         assertEquals("很久以前，族人开始分化。", GameTrOfflineText.cleanLlmOutput("将以下游戏英文译为简体中文，仅输出译文：\\n很久以前，族人开始分化。"));
         assertEquals("很久以前", HyMtTranslator.cleanHyMtOutput("将以下文本翻译为中文，只输出译文：\\n很久以前"));
     }
+
+    @Test
+    public void detectsGarbledOfflineTranslationsAndJoinsSingleParagraph() {
+        assertTrue(GameTrOfflineText.isGarbledTranslation(
+            "Chainsaw Woodcarving WHILE Juggling: A Dying Art",
+            "“吱吱呜呜 Wo 0day\u0120\u00e8\u00ae\uFFFD划中的\nWHIL”"
+        ));
+        assertTrue(GameTrOfflineText.isGarbledTranslation(
+            "Afterwards, he made it punishable by death to classify or name groups",
+            "然后这个——\nPrthig——\n横跨了mo\nNao the S1TomehR%, H3FR"
+        ));
+        assertFalse(GameTrOfflineText.isGarbledTranslation(
+            "Hello Aerith, let's go.",
+            "你好 Aerith，我们走吧。"
+        ));
+        assertEquals(
+            "之后，他规定对群体进行分类或命名都将处以死刑。",
+            GameTrOfflineText.joinSingleParagraphTranslation(
+                "Afterwards, he made it punishable by death to classify or name groups.",
+                "之后，他规定\n对群体进行分类或命名\n都将处以死刑。"
+            )
+        );
+    }
 }

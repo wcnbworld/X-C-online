@@ -50,4 +50,21 @@ public class GameTrTextLayoutTest {
         assertEquals("EASES YOUR WORRIES",
             GameTrTextLayout.mergeBlocks(Collections.singletonList(Arrays.asList(l1, l2))));
     }
+
+    @Test
+    public void mergesWideSpacedPixelRpgParagraphAndQuotedLines() {
+        // Gap = 38px on 24px line height (1.58x) — typical retro pixel RPG dialogue
+        GameTrTextLayout.Line a1 = line("\"Afterwards, he made it", 100, 100, 320);
+        GameTrTextLayout.Line a2 = line("punishable by death to", 100, 162, 300);
+        GameTrTextLayout.Line a3 = line("classify or name groups", 100, 224, 310);
+        GameTrTextLayout.Line a4 = line("of", 100, 286, 40);
+        assertEquals("\"Afterwards, he made it punishable by death to classify or name groups of",
+            GameTrTextLayout.mergeBlocks(Collections.singletonList(Arrays.asList(a1, a2, a3, a4))));
+
+        GameTrTextLayout.Line q1 = line("\"Chainsaw Woodcarving", 100, 100, 280);
+        GameTrTextLayout.Line q2 = line("WHILE Juggling: A Dying", 100, 162, 300);
+        GameTrTextLayout.Line q3 = line("Art\"", 100, 224, 60);
+        assertEquals("\"Chainsaw Woodcarving WHILE Juggling: A Dying Art\"",
+            GameTrTextLayout.mergeBlocks(Collections.singletonList(Arrays.asList(q1, q2, q3))));
+    }
 }

@@ -1124,7 +1124,9 @@ public final class ScreenTrService extends Service {
                 if (TrSettings.ENGINE_HYMT.equals(engine)) {
                     if (localLlm != null) localLlm.close();
                     translated = hyMt.translate(english, settings.customGgufPath(), glossary, keepNames);
-                    if ((translated == null || translated.isEmpty() || GameTrOfflineText.isPromptLeak(translated))
+                    if ((translated == null || translated.isEmpty()
+                            || GameTrOfflineText.isPromptLeak(translated)
+                            || GameTrOfflineText.isGarbledTranslation(english, translated))
                             && online != null) {
                         translated = online.translateFallback(english, settings, glossary, keepNames);
                         fallbackUsed = true;
@@ -1132,7 +1134,9 @@ public final class ScreenTrService extends Service {
                 } else if (TrSettings.ENGINE_QWEN.equals(engine)) {
                     if (hyMt != null) hyMt.close();
                     translated = localLlm.translate(english, settings.customModelPath(), glossary, keepNames);
-                    if ((translated == null || translated.isEmpty() || GameTrOfflineText.isPromptLeak(translated))
+                    if ((translated == null || translated.isEmpty()
+                            || GameTrOfflineText.isPromptLeak(translated)
+                            || GameTrOfflineText.isGarbledTranslation(english, translated))
                             && online != null) {
                         translated = online.translateFallback(english, settings, glossary, keepNames);
                         fallbackUsed = true;
@@ -1159,6 +1163,9 @@ public final class ScreenTrService extends Service {
                     return;
                 }
             }
+        }
+        if (translated != null && !translated.isEmpty()) {
+            translated = GameTrOfflineText.joinSingleParagraphTranslation(english, translated);
         }
         if (translated != null && !translated.isEmpty() && !GameTrOfflineText.isPromptLeak(translated) && seq == reqSeq.get()) {
             if (!hitCache && !fallbackUsed) store.put(engine, english, translated);
