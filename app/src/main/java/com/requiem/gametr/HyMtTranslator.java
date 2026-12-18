@@ -201,7 +201,7 @@ final class HyMtTranslator {
         if (modelHandle != 0L && path.equals(loadedPath)) return modelHandle;
         close();
         int cores = Runtime.getRuntime().availableProcessors();
-        int threads = Math.max(2, Math.min(4, cores / 2));
+        int threads = Math.max(4, Math.min(6, cores > 4 ? cores - 2 : cores));
         long handle = XcLlamaJni.nativeLoadModel(path, 768, threads);
         if (handle == 0L) {
             String detail = "";
@@ -245,7 +245,7 @@ final class HyMtTranslator {
         String userPrompt = buildHyMtPrompt(cleaned, effectiveGlossary);
         String formatted = "<｜hy_begin▁of▁sentence｜><｜hy_User｜>" + userPrompt + "<｜hy_Assistant｜>";
 
-        int maxTokens = Math.max(36, Math.min(160, (cleaned.length() * 3) / 4 + 28));
+        int maxTokens = Math.max(64, Math.min(200, cleaned.length() + 32));
         long handle = ensureModel(customPath);
         lastUsedAt = SystemClock.uptimeMillis();
         String json = XcLlamaJni.nativeComplete(handle, formatted, maxTokens);
@@ -284,7 +284,7 @@ final class HyMtTranslator {
             prompt.append(terms);
             prompt.append('\n');
         }
-        prompt.append("将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n");
+        prompt.append("将以下文本翻译为中文，只输出译文：\n");
         prompt.append(cleaned);
         return prompt.toString();
     }

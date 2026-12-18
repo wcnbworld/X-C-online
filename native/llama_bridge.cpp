@@ -128,8 +128,8 @@ std::string token_to_piece(const llama_vocab *vocab, llama_token token) {
 }
 
 bool has_trailing_repeat(const std::string &s, size_t &trim_to) {
-    if (s.size() < 24) return false;
-    for (size_t unit = 12; unit <= 36 && unit * 2 <= s.size(); unit += 3) {
+    if (s.size() < 36) return false;
+    for (size_t unit = 18; unit <= 48 && unit * 2 <= s.size(); unit += 3) {
         if (s.compare(s.size() - unit, unit, s, s.size() - unit * 2, unit) == 0) {
             trim_to = s.size() - unit;
             return true;
@@ -254,7 +254,7 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
     const int max_room = static_cast<int>(ctx_limit) - static_cast<int>(tokens.size()) - 2;
     const int req_limit = maxTokens > 0 ? maxTokens : 160;
     const int limit = std::max(1, std::min(req_limit, max_room));
-    const int64_t deadline_us = t0 + 6500000; // 6.5s wall-clock cap so overlay never stalls
+    const int64_t deadline_us = t1 + 14000000; // 14s generation cap after prompt eval
 
     for (; n_gen < limit; n_gen++) {
         llama_token id = llama_sampler_sample(smpl, h->ctx, -1);

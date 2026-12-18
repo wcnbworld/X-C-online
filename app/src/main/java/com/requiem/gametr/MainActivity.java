@@ -151,7 +151,7 @@ public final class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView verChip = makePill("v0.3.6", 0xFF1E3A5F, 0xFF7DD3FC);
+        TextView verChip = makePill("v0.3.7", 0xFF1E3A5F, 0xFF7DD3FC);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
