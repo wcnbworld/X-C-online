@@ -73,6 +73,7 @@ public final class ScreenTrService extends Service {
     private static final int NOTIF_ID = 1001;
     private static final int MAX_CAPTURE_DIM = 1280;
     private static final long QWEN_IDLE_RELEASE_MS = 45_000L;
+    private static final long HYMT_IDLE_RELEASE_MS = 120_000L;
     private static final int MAX_HISTORY = 20;
 
     static volatile boolean running = false;
@@ -169,7 +170,7 @@ public final class ScreenTrService extends Service {
                 if (now - lastIdleCheckAt >= 15_000L) {
                     lastIdleCheckAt = now;
                     worker.execute(() -> {
-                        if (hyMt != null) hyMt.releaseIfIdle(QWEN_IDLE_RELEASE_MS);
+                        if (hyMt != null) hyMt.releaseIfIdle(HYMT_IDLE_RELEASE_MS);
                         if (localLlm != null) localLlm.releaseIfIdle(QWEN_IDLE_RELEASE_MS);
                     });
                 }
@@ -281,7 +282,7 @@ public final class ScreenTrService extends Service {
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
             worker.execute(() -> {
                 if (hyMt != null) hyMt.close();
                 if (localLlm != null) localLlm.close();
@@ -1051,8 +1052,21 @@ public final class ScreenTrService extends Service {
                     translated = mlKit.translate(english, glossary, keepNames);
                 }
             } catch (Throwable ex) {
-                liveStatus = "翻译异常：" + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
-                return;
+                String errMsg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+                liveStatus = "翻译异常：" + errMsg;
+                if ((TrSettings.ENGINE_HYMT.equals(engine) || TrSettings.ENGINE_QWEN.equals(engine))
+                        && mlKit != null && mlKit.ready()) {
+                    try {
+                        translated = mlKit.translate(english, glossary, keepNames);
+                        fallbackUsed = true;
+                    } catch (Throwable ignored) {
+                        showTransientNotice("[" + engineShortName(engine) + " 异常] " + errMsg, bounds);
+                        return;
+                    }
+                } else {
+                    showTransientNotice("[" + engineShortName(engine) + " 异常] " + errMsg, bounds);
+                    return;
+                }
             }
         }
         if (translated != null && !translated.isEmpty() && !GameTrOfflineText.isPromptLeak(translated) && seq == reqSeq.get()) {
@@ -1066,6 +1080,11 @@ public final class ScreenTrService extends Service {
             liveStatus = tag + zoneTag + " · " + elapsed + " ms · 缓存 " + store.size() + " 条";
             recordHistory(tag, translated, english);
             showSubtitle(translated, english, bounds, true);
+        } else if (seq == reqSeq.get() && (translated == null || translated.isEmpty())) {
+            liveStatus = engineShortName(engine) + " 返回空结果（可点悬浮球重扫或切引擎）";
+            if (forced) {
+                showTransientNotice("[" + engineShortName(engine) + " 未输出译文，可点悬浮球重扫]", bounds);
+            }
         }
     }
 
@@ -1200,6 +1219,17 @@ public final class ScreenTrService extends Service {
             } finally {
                 busy = false;
             }
+        });
+    }
+
+    private void showTransientNotice(String msg, Rect ocrBoundsCap) {
+        main.post(() -> {
+            if (subtitleCard == null || subtitleView == null || !running || !inTargetApp) return;
+            applySubtitleLayout(ocrBoundsCap);
+            subtitleView.setText(msg);
+            subtitleScroll.scrollTo(0, 0);
+            subtitleCard.setVisibility(View.VISIBLE);
+            lastHideAt = SystemClock.uptimeMillis() + 5000L;
         });
     }
 

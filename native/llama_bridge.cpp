@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -93,6 +94,17 @@ std::string token_to_piece(const llama_vocab *vocab, llama_token token) {
     return std::string(buf, static_cast<size_t>(n));
 }
 
+bool has_trailing_repeat(const std::string &s, size_t &trim_to) {
+    if (s.size() < 24) return false;
+    for (size_t unit = 12; unit <= 36 && unit * 2 <= s.size(); unit += 3) {
+        if (s.compare(s.size() - unit, unit, s, s.size() - unit * 2, unit) == 0) {
+            trim_to = s.size() - unit;
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 extern "C" {
@@ -127,7 +139,7 @@ Java_com_requiem_gametr_XcLlamaJni_nativeLoadModel(
     }
 
     llama_context_params cp = llama_context_default_params();
-    cp.n_ctx = static_cast<uint32_t>(nCtx > 128 ? nCtx : 512);
+    cp.n_ctx = static_cast<uint32_t>(nCtx >= 256 ? nCtx : 1024);
     cp.n_batch = cp.n_ctx;
     cp.n_threads = h->n_threads;
     cp.n_threads_batch = h->n_threads;
@@ -168,7 +180,23 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
         return env->NewStringUTF("{\"text\":\"\",\"error\":\"tokenize failed\"}");
     }
 
+    // Prevent n_ctx overflow: preserve the trailing assistant-turn marker if prompt is too long.
+    const uint32_t ctx_limit = llama_n_ctx(h->ctx);
+    const size_t max_prompt = ctx_limit > 96 ? static_cast<size_t>(ctx_limit - 96) : static_cast<size_t>(ctx_limit / 2);
+    if (tokens.size() > max_prompt && max_prompt > 8) {
+        llama_token tail = tokens.back();
+        tokens.resize(max_prompt - 1);
+        tokens.push_back(tail);
+    }
+
     llama_sampler *smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(
+        llama_vocab_n_tokens(vocab),
+        48,     // penalty_last_n
+        1.15f,  // penalty_repeat: kills 1.25-bit repetition loops
+        0.0f,   // penalty_freq
+        0.0f    // penalty_present
+    ));
     llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
 
     const int64_t t0 = llama_time_us();
@@ -181,18 +209,32 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
 
     std::string out;
     int n_gen = 0;
-    const int limit = maxTokens > 0 ? maxTokens : 192;
+    const int max_room = static_cast<int>(ctx_limit) - static_cast<int>(tokens.size()) - 2;
+    const int req_limit = maxTokens > 0 ? maxTokens : 160;
+    const int limit = std::max(1, std::min(req_limit, max_room));
+    const int64_t deadline_us = t0 + 6500000; // 6.5s wall-clock cap so overlay never stalls
+
     for (; n_gen < limit; n_gen++) {
         llama_token id = llama_sampler_sample(smpl, h->ctx, -1);
         if (llama_vocab_is_eog(vocab, id)) break;
         llama_sampler_accept(smpl, id);
         std::string piece = token_to_piece(vocab, id);
         if (piece.find("<｜hy_place▁holder▁no▁2｜>") != std::string::npos ||
+            piece.find("<｜hy_User｜>") != std::string::npos ||
+            piece.find("<｜hy_Assistant｜>") != std::string::npos ||
             piece.find("<|im_end|>") != std::string::npos ||
             piece.find("<|endoftext|>") != std::string::npos) {
             break;
         }
         out += piece;
+        size_t trim_to = 0;
+        if (n_gen >= 12 && has_trailing_repeat(out, trim_to)) {
+            out.resize(trim_to);
+            break;
+        }
+        if (!out.empty() && llama_time_us() > deadline_us) {
+            break;
+        }
         llama_batch nb = llama_batch_get_one(&id, 1);
         if (llama_decode(h->ctx, nb) != 0) break;
     }

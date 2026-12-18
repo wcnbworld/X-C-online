@@ -202,7 +202,7 @@ final class HyMtTranslator {
         close();
         int cores = Runtime.getRuntime().availableProcessors();
         int threads = Math.max(2, Math.min(4, cores / 2));
-        long handle = XcLlamaJni.nativeLoadModel(path, 512, threads);
+        long handle = XcLlamaJni.nativeLoadModel(path, 1024, threads);
         if (handle <= 0L) {
             String detail = "";
             try { detail = XcLlamaJni.nativeGetLastError(); } catch (Throwable ignored) { }
@@ -234,7 +234,8 @@ final class HyMtTranslator {
     synchronized String translate(
             String english, String customPath, Map<String, String> glossary, boolean preserveProperNouns) throws Exception {
         if (english == null || english.trim().isEmpty()) return "";
-        String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n'));
+        String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n')).trim();
+        if (cleaned.length() > 600) cleaned = cleaned.substring(0, 600).trim();
         String instant = lookupAllInstant(cleaned, glossary);
         if (instant != null) return instant;
 
@@ -243,9 +244,10 @@ final class HyMtTranslator {
         String userPrompt = buildHyMtPrompt(cleaned, effectiveGlossary);
         String formatted = "<｜hy_begin▁of▁sentence｜><｜hy_User｜>" + userPrompt + "<｜hy_Assistant｜>";
 
+        int maxTokens = Math.max(36, Math.min(160, (cleaned.length() * 3) / 4 + 28));
         long handle = ensureModel(customPath);
         lastUsedAt = SystemClock.uptimeMillis();
-        String json = XcLlamaJni.nativeComplete(handle, formatted, 192);
+        String json = XcLlamaJni.nativeComplete(handle, formatted, maxTokens);
         lastUsedAt = SystemClock.uptimeMillis();
 
         if (json == null || json.trim().isEmpty()) return "";
@@ -255,7 +257,7 @@ final class HyMtTranslator {
             throw new IllegalStateException("Hy-MT3 推理异常：" + err);
         }
         String raw = obj.optString("text", "");
-        return GameTrOfflineText.cleanLlmOutput(raw);
+        return cleanHyMtOutput(raw);
     }
 
     /** Official Tencent Hy-MT3 terminology + translation prompt format. */
@@ -284,6 +286,28 @@ final class HyMtTranslator {
         prompt.append("将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n");
         prompt.append(cleaned);
         return prompt.toString();
+    }
+
+    /** Cleans Hy-MT3 output without discarding the whole translation if a prompt line was echoed. */
+    static String cleanHyMtOutput(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        String s = raw
+            .replace("<｜hy_place▁holder▁no▁2｜>", "")
+            .replace("<｜hy_begin▁of▁sentence｜>", "")
+            .replace("<｜hy_User｜>", "")
+            .replace("<｜hy_Assistant｜>", "")
+            .trim();
+        if (GameTrOfflineText.isPromptLeak(s)) {
+            StringBuilder kept = new StringBuilder();
+            for (String line : s.replace("\r\n", "\n").replace('\r', '\n').split("\n")) {
+                String t = line.trim();
+                if (t.isEmpty() || GameTrOfflineText.isPromptLeak(t)) continue;
+                if (kept.length() > 0) kept.append('\n');
+                kept.append(t);
+            }
+            s = kept.toString().trim();
+        }
+        return GameTrOfflineText.cleanLlmOutput(s);
     }
 
     private static String lookupAllInstant(String text, Map<String, String> glossary) {
