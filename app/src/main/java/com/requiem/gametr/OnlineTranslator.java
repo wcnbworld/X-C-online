@@ -48,7 +48,8 @@ final class OnlineTranslator {
     String translate(String english, TrSettings settings, Map<String, String> glossary,
                      TranslationRun run) throws Exception {
         if (english == null || english.trim().isEmpty()) return "";
-        if (!settings.hasOnlineConfig()) {
+        ApiProfile.Config config = settings.apiConfig();
+        if (!config.ready()) {
             return translateFreeOnline(english, glossary, settings.preserveProperNouns());
         }
         String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n'));
@@ -67,7 +68,7 @@ final class OnlineTranslator {
             }
             if (hint.length() > 0) system = system + hint;
         }
-        String model = settings.apiModel();
+        String model = config.model;
         JSONArray messages = new JSONArray()
             .put(new JSONObject().put("role", "system").put("content", system))
             .put(new JSONObject().put("role", "user").put("content", cleaned));
@@ -81,14 +82,14 @@ final class OnlineTranslator {
             body.put("thinking", new JSONObject().put("type", "disabled"));
         }
 
-        HttpURLConnection conn = (HttpURLConnection) new URL(settings.apiEndpoint()).openConnection();
+        HttpURLConnection conn = (HttpURLConnection) new URL(config.endpoint).openConnection();
         activeConn = conn;
         try {
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(10000);
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
-            conn.setRequestProperty("Authorization", "Bearer " + settings.apiKey());
+            conn.setRequestProperty("Authorization", "Bearer " + config.key);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
             conn.setFixedLengthStreamingMode(payload.length);

@@ -229,6 +229,8 @@ public final class MainActivity extends Activity {
             "下载 Sakura"
         )
     };
+    private ApiProfile editingProfile;
+    private final Map<String, TextView> apiButtons = new LinkedHashMap<>();
     private EditText endpointInput;
     private EditText keyInput;
     private EditText modelInput;
@@ -510,7 +512,7 @@ public final class MainActivity extends Activity {
         qtLp.rightMargin = dp(6);
         titleRow.addView(quickThemePill, qtLp);
 
-        TextView verChip = makePill("v0.5.7", pal.accentBg, pal.accent, pal.accentBorder);
+        TextView verChip = makePill("v0.5.8", pal.accentBg, pal.accent, pal.accentBorder);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -536,7 +538,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams brLp = matchWrap();
         brLp.topMargin = dp(10);
         badgeEngine = makePill("引擎", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
-        badgeEngine.setOnClickListener(v -> selectTab(TAB_MODELS));
+        badgeEngine.setOnClickListener(v -> showEnginePicker());
         badgeWhitelist = makePill("白名单", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
         badgeWhitelist.setOnClickListener(v -> openAppWhitelistDialog());
         badgeHealth = makePill("权限", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
@@ -1075,19 +1077,23 @@ public final class MainActivity extends Activity {
         libCard.addView(impAnyBtn, iaLp);
 
         // 4. Online API Card with One-Tap Presets
-        LinearLayout apiCard = makeCard(col, "在线接口（OpenAI 兼容）", "一键填预设");
-        LinearLayout presetRow = makeRow();
-        LinearLayout.LayoutParams prLp = matchWrap();
-        prLp.bottomMargin = dp(10);
-        addPresetChip(presetRow, "免 Key", "", "", dp(5));
-        addPresetChip(presetRow, "智谱Flash", "https://open.bigmodel.cn/api/paas/v4/chat/completions", "glm-4-flash", dp(5));
-        addPresetChip(presetRow, "DeepSeek", "https://api.deepseek.com/v1/chat/completions", "deepseek-chat", dp(5));
-        addPresetChip(presetRow, "豆包Seed", "https://ark.cn-beijing.volces.com/api/v3/chat/completions", "doubao-seed-1-6-flash", 0);
-        apiCard.addView(presetRow, prLp);
-
-        endpointInput = makeInput(apiCard, "接口地址（留空则走免 Key 免费通道）", settings.apiEndpoint(), false);
-        modelInput = makeInput(apiCard, "模型名称（如 glm-4-flash / deepseek-chat）", settings.apiModel(), false);
-        keyInput = makeInput(apiCard, "API Key（免 Key 通道可留空）", settings.apiKey(), true);
+        LinearLayout apiCard = makeCard(col, "在线接口（OpenAI 兼容）", "按服务商保存");
+        LinearLayout profileRow = makeRow();
+        apiButtons.clear();
+        for (ApiProfile profile : ApiProfile.values()) {
+            addSegOption(profileRow, apiButtons, profile.name(), profile.label,
+                profile == ApiProfile.CUSTOM ? 0 : dp(3), v -> switchApiProfile(profile));
+        }
+        LinearLayout.LayoutParams deepSeekLayout = (LinearLayout.LayoutParams)
+            apiButtons.get(ApiProfile.DEEPSEEK.name()).getLayoutParams();
+        deepSeekLayout.weight = 1.65f;
+        LinearLayout.LayoutParams profileLayout = matchWrap();
+        profileLayout.bottomMargin = dp(10);
+        apiCard.addView(profileRow, profileLayout);
+        endpointInput = makeInput(apiCard, "接口地址", "", false);
+        modelInput = makeInput(apiCard, "模型名称", "", false);
+        keyInput = makeInput(apiCard, "API Key", "", true);
+        showApiProfile();
 
         Button saveApiBtn = makeTonalButton("保存接口配置", pal.accentBg, pal.accent, pal.accentBorder);
         saveApiBtn.setOnClickListener(v -> {
@@ -1192,6 +1198,23 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void showEnginePicker() {
+        String[] keys = {TrSettings.ENGINE_QWEN, TrSettings.ENGINE_HYMT,
+            TrSettings.ENGINE_CUSTOM, TrSettings.ENGINE_ONLINE};
+        String[] labels = {"Qwen2.5", "Hy-MT3", "自定义模型",
+            settings.hasOnlineConfig() ? "在线云端 · API" : "在线云端 · 免费通道"};
+        int current = java.util.Arrays.asList(keys).indexOf(settings.engine());
+        new AlertDialog.Builder(this, isLight ? android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("选择翻译引擎")
+            .setSingleChoiceItems(labels, current, (dialog, which) -> {
+                dialog.dismiss();
+                engineCards.get(keys[which]).performClick();
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
     private LinearLayout buildEngineTile(
         String engineKey, String titleText, String badgeText, int badgeBg, int badgeFg,
         String subText, boolean emeraldDefault
@@ -1238,6 +1261,15 @@ public final class MainActivity extends Activity {
         tile.setTag(stat);
 
         tile.setOnClickListener(v -> {
+            if (TrSettings.ENGINE_CUSTOM.equals(engineKey)) {
+                File model = new File(settings.customImportedPath());
+                if (!model.isFile() || model.length() == 0) {
+                    Toast.makeText(this, "请选择要导入的自定义模型", Toast.LENGTH_SHORT).show();
+                    pickCustomModel();
+                    return;
+                }
+            }
+            saveInputs();
             settings.setEngine(engineKey);
             notifyServiceSettingsChanged();
             updateUiState();
@@ -1247,20 +1279,30 @@ public final class MainActivity extends Activity {
         return tile;
     }
 
-    private void addPresetChip(LinearLayout row, String label, String url, String model, int rightMargin) {
-        TextView tv = makePill(label, pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
-        tv.setTextSize(11f);
-        tv.setSingleLine(true);
-        tv.setOnClickListener(v -> {
-            if (endpointInput != null) endpointInput.setText(url);
-            if (modelInput != null) modelInput.setText(model);
-            if (url.isEmpty() && keyInput != null) keyInput.setText("");
-            saveInputs();
-            notifyServiceSettingsChanged();
-            updateUiState();
-            Toast.makeText(this, "已填充预设：" + label, Toast.LENGTH_SHORT).show();
-        });
-        addWeighted(row, tv, 1f, rightMargin);
+    private void showApiProfile() {
+        editingProfile = settings.activeProfile();
+        ApiProfile.Config config = settings.apiConfig();
+        endpointInput.setText(config.endpoint);
+        modelInput.setText(config.model);
+        keyInput.setText(config.key);
+        boolean editable = editingProfile != ApiProfile.FREE;
+        endpointInput.setEnabled(editable);
+        modelInput.setEnabled(editable);
+        keyInput.setEnabled(editable);
+        updateSegmentSelection(apiButtons, editingProfile.name());
+    }
+
+    private void switchApiProfile(ApiProfile next) {
+        if (next == editingProfile) return;
+        saveApiInputs(next);
+        showApiProfile();
+        notifyServiceSettingsChanged();
+        updateUiState();
+    }
+
+    private void saveApiInputs(ApiProfile next) {
+        settings.saveApiProfile(editingProfile, endpointInput.getText().toString(),
+            modelInput.getText().toString(), keyInput.getText().toString(), next);
     }
 
     private void addSegOption(
@@ -1709,9 +1751,7 @@ public final class MainActivity extends Activity {
     }
 
     private void saveInputs() {
-        if (endpointInput != null) settings.setApiEndpoint(endpointInput.getText().toString());
-        if (keyInput != null) settings.setApiKey(keyInput.getText().toString());
-        if (modelInput != null) settings.setApiModel(modelInput.getText().toString());
+        if (editingProfile != null) saveApiInputs(editingProfile);
         if (glossaryInput != null) settings.setGlossaryRaw(glossaryInput.getText().toString());
     }
 
@@ -1735,6 +1775,7 @@ public final class MainActivity extends Activity {
         // Highlight active 2x2 engine tile
         for (Map.Entry<String, LinearLayout> e : engineCards.entrySet()) {
             boolean active = e.getKey().equals(eng);
+            e.getValue().setSelected(active);
             if (active) {
                 GradientDrawable gd = new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
@@ -1799,15 +1840,17 @@ public final class MainActivity extends Activity {
             customCardStat.setText("● " + cf.getName());
             customCardStat.setTextColor(pal.emeraldText);
         } else {
-            customCardStat.setText("○ 未导入（点模型页）");
+            customCardStat.setText("○ 点击导入模型");
             customCardStat.setTextColor(pal.textMuted);
         }
 
         onlineCardStat.setText(settings.hasOnlineConfig()
-            ? ("● " + settings.apiModel())
+            ? ("● " + settings.apiConfig().model)
             : "● 免 Key 免费通道");
         onlineCardStat.setTextColor(pal.accent);
 
+        TextView selectedStatus = (TextView) engineCards.get(eng).getTag();
+        selectedStatus.setText("✓ 已选 · " + selectedStatus.getText().toString().replaceFirst("^[●○] ", ""));
         updateSubtitlePreview();
         updatePresetCard();
     }
@@ -2019,8 +2062,9 @@ public final class MainActivity extends Activity {
                     while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
                 }
                 settings.setCustomModelPath(dst.getAbsolutePath());
-                settings.setEngine(TrSettings.ENGINE_QWEN);
                 main.post(() -> {
+                    settings.setEngine(TrSettings.ENGINE_QWEN);
+                    notifyServiceSettingsChanged();
                     Toast.makeText(this, "模型导入完成：" + dst.getName(), Toast.LENGTH_SHORT).show();
                     updateUiState();
                 });
@@ -2047,8 +2091,9 @@ public final class MainActivity extends Activity {
                     while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
                 }
                 settings.setCustomGgufPath(dst.getAbsolutePath());
-                settings.setEngine(TrSettings.ENGINE_HYMT);
                 main.post(() -> {
+                    settings.setEngine(TrSettings.ENGINE_HYMT);
+                    notifyServiceSettingsChanged();
                     Toast.makeText(this, "Hy-MT3 模型导入完成：" + dst.getName(), Toast.LENGTH_SHORT).show();
                     updateUiState();
                 });
@@ -2079,8 +2124,9 @@ public final class MainActivity extends Activity {
                     while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
                 }
                 settings.setCustomImportedPath(dst.getAbsolutePath());
-                settings.setEngine(TrSettings.ENGINE_CUSTOM);
                 main.post(() -> {
+                    settings.setEngine(TrSettings.ENGINE_CUSTOM);
+                    notifyServiceSettingsChanged();
                     Toast.makeText(this, "自定义模型导入完成：" + dst.getName(), Toast.LENGTH_SHORT).show();
                     updateUiState();
                 });

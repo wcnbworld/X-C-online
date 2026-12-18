@@ -151,6 +151,7 @@ public final class ScreenTrService extends Service {
     private volatile boolean forceNext = false;
     private volatile boolean inTargetApp = true;
     private volatile String lastForegroundPkg = "";
+    private String appliedEngine;
     private volatile String lastEnglish = "";
     private volatile String lastTranslated = "";
     private final Deque<String> recentSources = new ArrayDeque<>();
@@ -198,6 +199,7 @@ public final class ScreenTrService extends Service {
         super.onCreate();
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         settings = new TrSettings(this);
+        appliedEngine = settings.engine();
         settings.migrateHotZoneV2();
         store = new GameTrStore(getNoBackupFilesDir());
         hyMt = new HyMtTranslator(this);
@@ -214,6 +216,7 @@ public final class ScreenTrService extends Service {
         }
         if (ACTION_APPLY_SETTINGS.equals(intent.getAction())) {
             if (running) {
+                applyEngineChange();
                 applySubtitleLayout(null);
                 updateWhitelistGate();
             }
@@ -751,6 +754,22 @@ public final class ScreenTrService extends Service {
         engineChoice(TrSettings.ENGINE_ONLINE, true, "");
     }
 
+    private void applyEngineChange() {
+        String next = settings.engine();
+        if (next.equals(appliedEngine)) return;
+        appliedEngine = next;
+        reqSeq.incrementAndGet();
+        hideOrbMenu();
+        if (subtitleCard != null) subtitleCard.setVisibility(View.GONE);
+        lastEnglish = "";
+        lastTranslated = "";
+        pendingEnglish = "";
+        synchronized (recentSources) { recentSources.clear(); }
+        lastGrid = null;
+        forceNext = true;
+        liveStatus = "已切换至 " + engineShortName(next);
+    }
+
     private void engineChoice(String engine, boolean ready, String unavailable) {
         boolean selected = engine.equals(settings.engine());
         String label = (selected ? "✓ " : "　") + engineShortName(engine);
@@ -759,15 +778,9 @@ public final class ScreenTrService extends Service {
         addOrbMenuItem(label, () -> {
             hideOrbMenu();
             if (selected) return;
-            reqSeq.incrementAndGet();
             settings.setEngine(engine);
-            liveStatus = "已切换至 " + engineShortName(engine);
+            applyEngineChange();
             android.widget.Toast.makeText(this, liveStatus, android.widget.Toast.LENGTH_SHORT).show();
-            if (subtitleCard != null) subtitleCard.setVisibility(View.GONE);
-            lastGrid = null;
-            forceNext = true;
-            synchronized (recentSources) { recentSources.clear(); }
-            pendingEnglish = "";
         });
         TextView item = (TextView) orbMenuView.getChildAt(orbMenuView.getChildCount() - 1);
         item.setEnabled(ready);

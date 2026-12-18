@@ -214,17 +214,29 @@ final class TrSettings {
     boolean showSource() { return prefs.getBoolean("show_source", false); }
     void setShowSource(boolean v) { prefs.edit().putBoolean("show_source", v).apply(); }
 
-    String apiEndpoint() { return prefs.getString("api_endpoint", "https://api.deepseek.com/v1/chat/completions").trim(); }
-    void setApiEndpoint(String v) { prefs.edit().putString("api_endpoint", v == null ? "" : v.trim()).apply(); }
+    ApiProfile activeProfile() {
+        return ApiProfile.active(prefs.getAll());
+    }
 
-    String apiKey() { return prefs.getString("api_key", "").trim(); }
-    void setApiKey(String v) { prefs.edit().putString("api_key", v == null ? "" : v.trim()).apply(); }
+    ApiProfile.Config apiConfig() {
+        Map<String, ?> data = prefs.getAll();
+        return ApiProfile.active(data).read(data);
+    }
 
-    String apiModel() { return prefs.getString("api_model", "deepseek-chat").trim(); }
-    void setApiModel(String v) { prefs.edit().putString("api_model", v == null ? "" : v.trim()).apply(); }
+    void saveApiProfile(ApiProfile current, String endpoint, String model, String key, ApiProfile next) {
+        SharedPreferences.Editor edit = prefs.edit();
+        if (current != ApiProfile.FREE) {
+            String prefix = current.prefix();
+            edit.putString(prefix + "endpoint", endpoint.trim())
+                .putString(prefix + "model", model.trim())
+                .putString(prefix + "key", key.trim());
+        }
+        edit.remove("api_endpoint").remove("api_model").remove("api_key")
+            .putString("api_profile", next.name()).apply();
+    }
 
     boolean hasOnlineConfig() {
-        return !apiEndpoint().isEmpty() && !apiKey().isEmpty() && !apiModel().isEmpty();
+        return apiConfig().ready();
     }
 
     String customModelPath() { return prefs.getString("custom_model_path", "").trim(); }
