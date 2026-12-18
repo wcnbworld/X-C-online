@@ -504,7 +504,7 @@ public final class MainActivity extends Activity {
         qtLp.rightMargin = dp(6);
         titleRow.addView(quickThemePill, qtLp);
 
-        TextView verChip = makePill("v0.5.3", pal.accentBg, pal.accent, pal.accentBorder);
+        TextView verChip = makePill("v0.5.4", pal.accentBg, pal.accent, pal.accentBorder);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -907,11 +907,47 @@ public final class MainActivity extends Activity {
             labels[i] = MODEL_PRESETS[i].label;
             if (MODEL_PRESETS[i].id.equals(savedId)) initialIdx = i;
         }
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels) {
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                LinearLayout row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(12), dp(11), dp(12), dp(11));
+
+                TextView tv = new TextView(MainActivity.this);
+                tv.setText(getItem(position));
+                tv.setTextColor(pal.textPrimary);
+                tv.setTextSize(13.5f);
+                tv.setTypeface(Typeface.DEFAULT_BOLD);
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
+                row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView arrow = new TextView(MainActivity.this);
+                arrow.setText("▾");
+                arrow.setTextColor(pal.accent);
+                arrow.setTextSize(14f);
+                arrow.setPadding(dp(8), 0, 0, 0);
+                row.addView(arrow);
+                return row;
+            }
+
+            @Override public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView tv = new TextView(MainActivity.this);
+                boolean selected = presetSpinner != null && presetSpinner.getSelectedItemPosition() == position;
+                tv.setText(getItem(position));
+                tv.setTextColor(selected ? pal.accent : pal.textPrimary);
+                tv.setTextSize(13.5f);
+                tv.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                tv.setBackgroundColor(selected ? pal.accentBg : pal.cardBg);
+                tv.setPadding(dp(14), dp(12), dp(14), dp(12));
+                return tv;
+            }
+        };
         presetSpinner.setAdapter(adapter);
         presetSpinner.setBackground(makeRoundedDrawable(pal.inputBg, pal.surfaceBorder, 12));
-        presetSpinner.setPadding(dp(10), dp(8), dp(10), dp(8));
+        presetSpinner.setPopupBackgroundDrawable(makeRoundedDrawable(pal.cardBg, pal.surfaceBorder, 12));
+        presetSpinner.setPadding(0, 0, 0, 0);
         presetUpdating = true;
         presetSpinner.setSelection(initialIdx);
         presetUpdating = false;
@@ -1692,37 +1728,56 @@ public final class MainActivity extends Activity {
         if (mp.isGguf) {
             if (hyMt.downloading()) {
                 presetStatusText.setText(hyMt.status());
+                presetStatusText.setTextColor(pal.accent);
                 presetDlBtn.setText("下载中…");
                 presetDlBtn.setEnabled(false);
+                presetDlBtn.setBackground(makeRoundedDrawable(pal.surfaceBg, pal.surfaceBorder, 12));
+                presetDlBtn.setTextColor(pal.textMuted);
             } else if (hyMt.isPresetReady(mp.filename, mp.minBytes)) {
                 long mb = hyMt.presetFile(mp.filename).length() / (1024L * 1024L);
-                presetStatusText.setText("已就绪：" + mp.filename + "（" + mb + " MB）");
+                presetStatusText.setText("● 已就绪：" + mp.filename + "（" + mb + " MB）");
+                presetStatusText.setTextColor(pal.emeraldText);
                 presetDlBtn.setText("已就绪");
                 presetDlBtn.setEnabled(false);
+                presetDlBtn.setBackground(makeRoundedDrawable(pal.emeraldBg, pal.emeraldBorder, 12));
+                presetDlBtn.setTextColor(pal.emeraldText);
             } else {
                 long pBytes = hyMt.presetPartBytes(mp.filename);
                 if (pBytes > 0L) {
                     presetStatusText.setText("已缓存 " + (pBytes / (1024L * 1024L)) + " MB（支持断点续传）");
+                    presetStatusText.setTextColor(pal.accent);
                     presetDlBtn.setText("继续下载");
                 } else {
-                    presetStatusText.setText("未下载（可在线直连或本地导入 .gguf）");
+                    presetStatusText.setText("○ 未下载（可在线直连或本地导入 .gguf）");
+                    presetStatusText.setTextColor(pal.textSecondary);
                     presetDlBtn.setText(mp.dlLabel);
                 }
                 presetDlBtn.setEnabled(true);
+                presetDlBtn.setBackground(makeRoundedDrawable(0xFF4F46E5, Color.TRANSPARENT, 12));
+                presetDlBtn.setTextColor(Color.WHITE);
             }
         } else {
             if (localLlm.downloading()) {
                 presetStatusText.setText(localLlm.status());
+                presetStatusText.setTextColor(pal.accent);
                 presetDlBtn.setText("下载中…");
                 presetDlBtn.setEnabled(false);
+                presetDlBtn.setBackground(makeRoundedDrawable(pal.surfaceBg, pal.surfaceBorder, 12));
+                presetDlBtn.setTextColor(pal.textMuted);
             } else if (localLlm.ready(settings.customModelPath())) {
-                presetStatusText.setText(localLlm.status());
+                presetStatusText.setText("● " + localLlm.status());
+                presetStatusText.setTextColor(pal.emeraldText);
                 presetDlBtn.setText("已就绪");
                 presetDlBtn.setEnabled(false);
+                presetDlBtn.setBackground(makeRoundedDrawable(pal.emeraldBg, pal.emeraldBorder, 12));
+                presetDlBtn.setTextColor(pal.emeraldText);
             } else {
                 presetStatusText.setText(localLlm.status());
+                presetStatusText.setTextColor(pal.textSecondary);
                 presetDlBtn.setText(mp.dlLabel);
                 presetDlBtn.setEnabled(true);
+                presetDlBtn.setBackground(makeRoundedDrawable(0xFF0284C7, Color.TRANSPARENT, 12));
+                presetDlBtn.setTextColor(Color.WHITE);
             }
         }
     }
