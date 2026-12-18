@@ -7,11 +7,17 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
 
-/** Tier-3 low-latency online text-only translator with strict 5s connect / 10s read anti-stall timeouts. */
+/**
+ * Tier-3 low-latency online translator (v0.3.4):
+ * - Uses user-configured OpenAI-compatible LLM API (DeepSeek/OpenAI/Doubao) when configured.
+ * - Provides zero-config free online fallback (Google gtx -> MyMemory) when used as fallback
+ *   for offline engines (Hy-MT3 / Qwen) without an API key, with proper-noun preservation.
+ */
 final class OnlineTranslator {
     private volatile HttpURLConnection activeConn;
 
@@ -22,10 +28,23 @@ final class OnlineTranslator {
         }
     }
 
+    /**
+     * Fallback entry used when an offline engine (Hy-MT3 / Qwen) fails or returns empty:
+     * prioritizes the user's configured online LLM API, then falls back to free online endpoints.
+     */
+    String translateFallback(
+            String english, TrSettings settings, Map<String, String> glossary, boolean keepNames) throws Exception {
+        if (english == null || english.trim().isEmpty()) return "";
+        if (settings != null && settings.hasOnlineConfig()) {
+            return translate(english, settings, glossary);
+        }
+        return translateFreeOnline(english, glossary, keepNames);
+    }
+
     String translate(String english, TrSettings settings, Map<String, String> glossary) throws Exception {
         if (english == null || english.trim().isEmpty()) return "";
         if (!settings.hasOnlineConfig()) {
-            throw new IllegalStateException("请先在主页填写在线接口地址、API Key 和模型名");
+            return translateFreeOnline(english, glossary, settings.preserveProperNouns());
         }
         String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n'));
         String system = "游戏英译中，自动修正OCR错字和断行，选项分行。只输出自然简体中文译文，无有效英文输出[SILENT]。";
@@ -80,6 +99,89 @@ final class OnlineTranslator {
                 JSONObject resp = new JSONObject(data.toString(StandardCharsets.UTF_8.name()));
                 String content = resp.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "");
                 return clean(content);
+            }
+        } finally {
+            activeConn = null;
+            conn.disconnect();
+        }
+    }
+
+    /** Zero-config free online translation: tries Google gtx first, then MyMemory (works in China without VPN). */
+    private String translateFreeOnline(String english, Map<String, String> glossary, boolean keepNames) throws Exception {
+        String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n')).trim();
+        if (cleaned.isEmpty()) return "";
+        if (cleaned.length() > 500) cleaned = cleaned.substring(0, 500).trim();
+
+        GameTrOfflineText.MaskedText masked = keepNames
+            ? GameTrOfflineText.maskProperNouns(cleaned, glossary)
+            : new GameTrOfflineText.MaskedText(cleaned, java.util.Collections.emptyMap());
+        String toSend = masked.text;
+
+        String raw = null;
+        Exception lastErr = null;
+        try {
+            raw = fetchGoogleGtx(toSend);
+        } catch (Exception ex) {
+            lastErr = ex;
+        }
+        if (raw == null || raw.trim().isEmpty()) {
+            try {
+                raw = fetchMyMemory(toSend);
+            } catch (Exception ex) {
+                lastErr = ex;
+            }
+        }
+        if (raw == null || raw.trim().isEmpty()) {
+            throw lastErr != null ? lastErr : new IllegalStateException("免费在线翻译无响应");
+        }
+        String restored = GameTrOfflineText.unmaskProperNouns(raw, masked.tokens);
+        return clean(restored);
+    }
+
+    private String fetchGoogleGtx(String text) throws Exception {
+        String q = URLEncoder.encode(text, "UTF-8");
+        String url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=" + q;
+        String body = httpGet(url, 3000, 5000);
+        JSONArray root = new JSONArray(body);
+        JSONArray segs = root.optJSONArray(0);
+        if (segs == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < segs.length(); i++) {
+            JSONArray part = segs.optJSONArray(i);
+            if (part != null && !part.isNull(0)) {
+                sb.append(part.optString(0, ""));
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    private String fetchMyMemory(String text) throws Exception {
+        String q = URLEncoder.encode(text, "UTF-8");
+        String url = "https://api.mymemory.translated.net/get?langpair=en%7Czh-CN&q=" + q;
+        String body = httpGet(url, 3500, 6000);
+        JSONObject root = new JSONObject(body);
+        JSONObject rd = root.optJSONObject("responseData");
+        if (rd == null) return "";
+        return rd.optString("translatedText", "").trim();
+    }
+
+    private String httpGet(String urlStr, int connectMs, int readMs) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        activeConn = conn;
+        try {
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IllegalStateException("在线兜底 HTTP " + status);
+            }
+            try (InputStream in = conn.getInputStream(); ByteArrayOutputStream data = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) data.write(buf, 0, n);
+                return data.toString(StandardCharsets.UTF_8.name());
             }
         } finally {
             activeConn = null;

@@ -1034,16 +1034,16 @@ public final class ScreenTrService extends Service {
                     if (localLlm != null) localLlm.close();
                     translated = hyMt.translate(english, settings.customGgufPath(), glossary, keepNames);
                     if ((translated == null || translated.isEmpty() || GameTrOfflineText.isPromptLeak(translated))
-                            && mlKit != null && mlKit.ready()) {
-                        translated = mlKit.translate(english, glossary, keepNames);
+                            && online != null) {
+                        translated = online.translateFallback(english, settings, glossary, keepNames);
                         fallbackUsed = true;
                     }
                 } else if (TrSettings.ENGINE_QWEN.equals(engine)) {
                     if (hyMt != null) hyMt.close();
                     translated = localLlm.translate(english, settings.customModelPath(), glossary, keepNames);
                     if ((translated == null || translated.isEmpty() || GameTrOfflineText.isPromptLeak(translated))
-                            && mlKit != null && mlKit.ready()) {
-                        translated = mlKit.translate(english, glossary, keepNames);
+                            && online != null) {
+                        translated = online.translateFallback(english, settings, glossary, keepNames);
                         fallbackUsed = true;
                     }
                 } else if (TrSettings.ENGINE_ONLINE.equals(engine)) {
@@ -1055,11 +1055,11 @@ public final class ScreenTrService extends Service {
                 String errMsg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
                 liveStatus = "翻译异常：" + errMsg;
                 if ((TrSettings.ENGINE_HYMT.equals(engine) || TrSettings.ENGINE_QWEN.equals(engine))
-                        && mlKit != null && mlKit.ready()) {
+                        && online != null) {
                     try {
-                        translated = mlKit.translate(english, glossary, keepNames);
+                        translated = online.translateFallback(english, settings, glossary, keepNames);
                         fallbackUsed = true;
-                    } catch (Throwable ignored) {
+                    } catch (Throwable fbEx) {
                         showTransientNotice("[" + engineShortName(engine) + " 异常] " + errMsg, bounds);
                         return;
                     }
@@ -1075,7 +1075,7 @@ public final class ScreenTrService extends Service {
             lastTranslated = translated;
             rememberRecentSource(english);
             long elapsed = SystemClock.uptimeMillis() - started;
-            String tag = hitCache ? "缓存" : (fallbackUsed ? "MLKit兜底" : engineShortName(engine));
+            String tag = hitCache ? "缓存" : (fallbackUsed ? "在线兜底" : engineShortName(engine));
             String zoneTag = (settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "";
             liveStatus = tag + zoneTag + " · " + elapsed + " ms · 缓存 " + store.size() + " 条";
             recordHistory(tag, translated, english);
