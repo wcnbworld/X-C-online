@@ -202,12 +202,21 @@ Java_com_requiem_gametr_XcLlamaJni_nativeGetLastError(JNIEnv *env, jclass) {
 
 JNIEXPORT jstring JNICALL
 Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
-        JNIEnv *env, jclass, jlong handle, jstring prompt, jint maxTokens) {
+        JNIEnv *env, jclass, jlong handle, jstring prompt, jint maxTokens, jint threads, jobject progress) {
     auto *h = reinterpret_cast<LlamaCtx *>(handle);
     if (!h || !h->ctx || !h->model) {
         return env->NewStringUTF("{\"text\":\"\",\"error\":\"model not loaded\"}");
     }
 
+    jmethodID on_tokens = nullptr;
+    if (progress) {
+        jclass cls = env->GetObjectClass(progress);
+        if (!cls) return nullptr;
+        on_tokens = env->GetMethodID(cls, "onTokens", "([BIJ)V");
+        env->DeleteLocalRef(cls);
+        if (!on_tokens) return nullptr;
+    }
+    llama_set_n_threads(h->ctx, threads, threads);
     const llama_vocab *vocab = llama_model_get_vocab(h->model);
     const std::string text = jstr(env, prompt);
 
@@ -251,12 +260,13 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
 
     std::string out;
     int n_gen = 0;
+    int64_t last_update = 0;
     const int max_room = static_cast<int>(ctx_limit) - static_cast<int>(tokens.size()) - 2;
     const int req_limit = maxTokens > 0 ? maxTokens : 160;
     const int limit = std::max(1, std::min(req_limit, max_room));
     const int64_t deadline_us = t1 + 14000000; // 14s generation cap after prompt eval
 
-    for (; n_gen < limit; n_gen++) {
+    while (n_gen < limit) {
         llama_token id = llama_sampler_sample(smpl, h->ctx, -1);
         if (llama_vocab_is_eog(vocab, id)) break;
         llama_sampler_accept(smpl, id);
@@ -269,6 +279,7 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
             break;
         }
         out += piece;
+        ++n_gen;
         size_t trim_to = 0;
         if (n_gen >= 12 && has_trailing_repeat(out, trim_to)) {
             out.resize(trim_to);
@@ -276,6 +287,24 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
         }
         if (!out.empty() && llama_time_us() > deadline_us) {
             break;
+        }
+        const int64_t now = llama_time_us();
+        if (on_tokens && (n_gen == 1 || now - last_update >= 60000)) {
+            last_update = now;
+            // A token may end part-way through a UTF-8 code point.
+            jbyteArray bytes = env->NewByteArray(static_cast<jsize>(out.size()));
+            if (!bytes) {
+                llama_sampler_free(smpl);
+                return nullptr;
+            }
+            env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(out.size()),
+                                    reinterpret_cast<const jbyte *>(out.data()));
+            env->CallVoidMethod(progress, on_tokens, bytes, n_gen, static_cast<jlong>((now - t1) / 1000));
+            env->DeleteLocalRef(bytes);
+            if (env->ExceptionCheck()) {
+                llama_sampler_free(smpl);
+                return nullptr;
+            }
         }
         llama_batch nb = llama_batch_get_one(&id, 1);
         if (llama_decode(h->ctx, nb) != 0) break;

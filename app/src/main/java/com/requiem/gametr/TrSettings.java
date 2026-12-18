@@ -195,6 +195,11 @@ final class TrSettings {
         prefs.edit().putInt("sub_bg_alpha", clamp(pct, 30, 100)).apply();
     }
 
+    boolean streaming() { return prefs.getBoolean("streaming", false); }
+    void setStreaming(boolean value) { prefs.edit().putBoolean("streaming", value).apply(); }
+    boolean showTiming() { return prefs.getBoolean("show_timing", false); }
+    void setShowTiming(boolean value) { prefs.edit().putBoolean("show_timing", value).apply(); }
+
     boolean subtitleLocked() { return prefs.getBoolean("sub_locked", false); }
     void setSubtitleLocked(boolean v) { prefs.edit().putBoolean("sub_locked", v).apply(); }
 

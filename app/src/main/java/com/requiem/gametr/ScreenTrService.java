@@ -142,6 +142,8 @@ public final class ScreenTrService extends Service {
     private TextView subtitleCloseBtn;
     private MaxHeightScrollView subtitleScroll;
     private TextView subtitleView;
+    private TextView performanceView;
+    private volatile long pendingStart, pendingOcrMs;
     private WindowManager.LayoutParams subtitleParams;
 
     private volatile boolean paused = false;
@@ -537,6 +539,12 @@ public final class ScreenTrService extends Service {
         subtitleCard.addView(subtitleHeader, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        int textPadH = Math.round(14 * density);
+        performanceView = new TextView(this);
+        performanceView.setTextSize(11);
+        performanceView.setPadding(textPadH, 0, textPadH, 0);
+        performanceView.setVisibility(View.GONE);
+        subtitleCard.addView(performanceView);
         subtitleScroll = new MaxHeightScrollView(this);
         subtitleScroll.setFillViewport(false);
         subtitleScroll.setVerticalScrollBarEnabled(true);
@@ -544,7 +552,6 @@ public final class ScreenTrService extends Service {
         subtitleView = new TextView(this);
         subtitleView.setTextColor(0xFFF8FAFC);
         subtitleView.setLineSpacing(Math.round(2 * density), 1.05f);
-        int textPadH = Math.round(14 * density);
         int textPadB = Math.round(10 * density);
         subtitleView.setPadding(textPadH, Math.round(4 * density), textPadH, textPadB);
         subtitleScroll.addView(subtitleView, new ViewGroup.LayoutParams(
@@ -630,6 +637,12 @@ public final class ScreenTrService extends Service {
 
     private void togglePause() {
         paused = !paused;
+        if (paused) {
+            reqSeq.incrementAndGet();
+            if (subtitleCard != null) subtitleCard.setVisibility(View.GONE);
+        } else {
+            forceNext = true;
+        }
         if (orbView != null) {
             orbView.setText(paused ? "停" : "TR");
             ((GradientDrawable) orbView.getBackground()).setColor(paused ? 0xCC64748B : 0xCC2563EB);
@@ -688,19 +701,7 @@ public final class ScreenTrService extends Service {
             hideOrbMenu();
             showHistoryPanel();
         });
-        addOrbMenuItem("切换引擎：" + engineShortName(settings.engine()), () -> {
-            String cur = settings.engine();
-            String next = TrSettings.ENGINE_QWEN.equals(cur) ? TrSettings.ENGINE_HYMT
-                : (TrSettings.ENGINE_HYMT.equals(cur) ? TrSettings.ENGINE_CUSTOM
-                : (TrSettings.ENGINE_CUSTOM.equals(cur) ? TrSettings.ENGINE_ONLINE : TrSettings.ENGINE_QWEN));
-            settings.setEngine(next);
-            liveStatus = "已切换引擎：" + engineShortName(next);
-            lastGrid = null;
-            forceNext = true;
-            synchronized (recentSources) { recentSources.clear(); }
-            pendingEnglish = "";
-            hideOrbMenu();
-        });
+        addOrbMenuItem("翻译引擎 · " + engineShortName(settings.engine()) + "  ›", this::showEngineMenu);
         addOrbMenuItem(settings.subtitleLocked() ? "解锁字幕（允许拖动）" : "锁定字幕（防误触穿透）", () -> {
             settings.setSubtitleLocked(!settings.subtitleLocked());
             applySubtitleLayout(null);
@@ -736,6 +737,42 @@ public final class ScreenTrService extends Service {
         orbMenuParams.x = orbParams.x + orbParams.width + Math.round(8 * density);
         orbMenuParams.y = Math.max(Math.round(48 * density), Math.min(Math.max(Math.round(48 * density), screenH - Math.round(340 * density)), orbParams.y));
         try { wm.addView(orbMenuView, orbMenuParams); } catch (Exception ignored) { orbMenuView = null; }
+    }
+
+    private void showEngineMenu() {
+        orbMenuView.removeAllViews();
+        addOrbMenuItem("‹ 返回 · 翻译引擎", () -> {
+            hideOrbMenu();
+            toggleOrbMenu();
+        });
+        engineChoice(TrSettings.ENGINE_HYMT, hyMt.ready(settings.customGgufPath()), "未下载");
+        engineChoice(TrSettings.ENGINE_QWEN, localLlm.ready(settings.customModelPath()), "未下载");
+        engineChoice(TrSettings.ENGINE_CUSTOM, new File(settings.customImportedPath()).isFile(), "未导入");
+        engineChoice(TrSettings.ENGINE_ONLINE, true, "");
+    }
+
+    private void engineChoice(String engine, boolean ready, String unavailable) {
+        boolean selected = engine.equals(settings.engine());
+        String label = (selected ? "✓ " : "　") + engineShortName(engine);
+        if (!ready) label += " · " + unavailable;
+        if (TrSettings.ENGINE_ONLINE.equals(engine)) label += settings.hasOnlineConfig() ? " · API" : " · 免费";
+        addOrbMenuItem(label, () -> {
+            hideOrbMenu();
+            if (selected) return;
+            reqSeq.incrementAndGet();
+            settings.setEngine(engine);
+            liveStatus = "已切换至 " + engineShortName(engine);
+            android.widget.Toast.makeText(this, liveStatus, android.widget.Toast.LENGTH_SHORT).show();
+            if (subtitleCard != null) subtitleCard.setVisibility(View.GONE);
+            lastGrid = null;
+            forceNext = true;
+            synchronized (recentSources) { recentSources.clear(); }
+            pendingEnglish = "";
+        });
+        TextView item = (TextView) orbMenuView.getChildAt(orbMenuView.getChildCount() - 1);
+        item.setEnabled(ready);
+        if (!ready) item.setAlpha(.55f);
+        if (selected) item.setTextColor(settings.isSubtitleLight(this) ? 0xFF047857 : 0xFF6EE7B7);
     }
 
     private void addOrbMenuItem(String text, Runnable action) {
@@ -944,26 +981,12 @@ public final class ScreenTrService extends Service {
             if (locked) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             subtitleParams.flags = flags;
 
-            String pos = settings.subtitlePosition();
-            int gravity;
-            int y;
-            if (TrSettings.POS_CUSTOM.equals(pos)) {
-                gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-                y = Math.round(screenH * (settings.subtitleYPercent() / 100f));
-            } else if (TrSettings.POS_TOP.equals(pos)) {
-                gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-                y = Math.round(44 * density);
-            } else if (TrSettings.POS_BOTTOM.equals(pos)) {
-                gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                y = Math.round(52 * density);
-            } else {
-                boolean textInBottom = ocrBoundsCap != null && !ocrBoundsCap.isEmpty() && ocrBoundsCap.centerY() > capH / 2;
-                gravity = (textInBottom ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
-                y = Math.round((textInBottom ? 44 : 52) * density);
-            }
-            subtitleParams.gravity = gravity;
-            subtitleParams.y = y;
-            subtitleParams.width = Math.round(screenW * (settings.subtitleWidthPercent() / 100f));
+            boolean textInBottom = ocrBoundsCap != null && !ocrBoundsCap.isEmpty()
+                && ocrBoundsCap.centerY() > capH / 2;
+            SubtitlePlacement placement = new SubtitlePlacement(settings, screenW, screenH, density, textInBottom);
+            subtitleParams.gravity = placement.gravity;
+            subtitleParams.y = placement.offset;
+            subtitleParams.width = placement.width;
             try {
                 wm.updateViewLayout(subtitleCard, subtitleParams);
                 subtitleCard.requestLayout();
@@ -1126,15 +1149,16 @@ public final class ScreenTrService extends Service {
         if (forced || pendingEnglish.isEmpty()) return;
         long now = SystemClock.uptimeMillis();
         if (now - pendingLastSeenMs < requiredSettleMs(pendingEnglish)) return;
+        final long started = pendingStart;
+        final long ocrMs = pendingOcrMs;
         final String settled = pendingEnglish;
         final Rect settledBounds = new Rect(pendingBounds);
         pendingEnglish = "";
         busy = true;
         worker.execute(() -> {
-            long started = SystemClock.uptimeMillis();
             try {
                 if (!isRecentlyTranslated(settled)) {
-                    translateConfirmed(settled, settledBounds, started, false);
+                    translateConfirmed(settled, settledBounds, started, ocrMs, false);
                 }
             } finally {
                 busy = false;
@@ -1142,10 +1166,18 @@ public final class ScreenTrService extends Service {
         });
     }
 
-    private void translateConfirmed(String english, Rect bounds, long started, boolean forced) {
+    private void translateConfirmed(String english, Rect bounds, long started, long ocrMs, boolean forced) {
         if (english == null || english.isEmpty()) return;
         final int seq = reqSeq.incrementAndGet();
         String engine = settings.engine();
+        long waitMs = Math.max(0, SystemClock.uptimeMillis() - started - ocrMs);
+        String stages = "OCR " + ocrMs + "ms · 等待 " + waitMs + "ms · ";
+        TranslationRun run = new TranslationRun(settings, (partial, rate) -> {
+            if (seq != reqSeq.get() || !engine.equals(settings.engine()) || paused) return;
+            String status = engineShortName(engine) + " · 生成中" + rate;
+            liveStatus = status;
+            renderSubtitle(partial, english, bounds, false, seq, status);
+        });
         Map<String, String> glossary = settings.glossaryMap();
         String cached = forced ? null : store.get(engine, english);
         String translated;
@@ -1158,7 +1190,7 @@ public final class ScreenTrService extends Service {
             try {
                 if (TrSettings.ENGINE_HYMT.equals(engine)) {
                     if (localLlm != null) localLlm.close();
-                    translated = hyMt.translate(english, settings.customGgufPath(), glossary, keepNames);
+                    translated = hyMt.translate(english, settings.customGgufPath(), glossary, keepNames, run);
                     if ((translated == null || translated.isEmpty()
                             || GameTrOfflineText.isPromptLeak(translated)
                             || GameTrOfflineText.isGarbledTranslation(english, translated))
@@ -1168,7 +1200,7 @@ public final class ScreenTrService extends Service {
                     }
                 } else if (TrSettings.ENGINE_QWEN.equals(engine)) {
                     if (hyMt != null) hyMt.close();
-                    translated = localLlm.translate(english, settings.customModelPath(), glossary, keepNames);
+                    translated = localLlm.translate(english, settings.customModelPath(), glossary, keepNames, run);
                     if ((translated == null || translated.isEmpty()
                             || GameTrOfflineText.isPromptLeak(translated)
                             || GameTrOfflineText.isGarbledTranslation(english, translated))
@@ -1183,10 +1215,10 @@ public final class ScreenTrService extends Service {
                     }
                     if (TrSettings.isGgufPath(cp)) {
                         if (localLlm != null) localLlm.close();
-                        translated = hyMt.translate(english, cp, glossary, keepNames);
+                        translated = hyMt.translate(english, cp, glossary, keepNames, run);
                     } else {
                         if (hyMt != null) hyMt.close();
-                        translated = localLlm.translate(english, cp, glossary, keepNames);
+                        translated = localLlm.translate(english, cp, glossary, keepNames, run);
                     }
                     if ((translated == null || translated.isEmpty()
                             || GameTrOfflineText.isPromptLeak(translated)
@@ -1196,9 +1228,10 @@ public final class ScreenTrService extends Service {
                         fallbackUsed = true;
                     }
                 } else {
-                    translated = online.translate(english, settings, glossary);
+                    translated = online.translate(english, settings, glossary, run);
                 }
             } catch (Throwable ex) {
+                if (seq != reqSeq.get()) return;
                 String errMsg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
                 liveStatus = "翻译异常：" + errMsg;
                 if ((TrSettings.ENGINE_HYMT.equals(engine)
@@ -1209,11 +1242,11 @@ public final class ScreenTrService extends Service {
                         translated = online.translateFallback(english, settings, glossary, keepNames);
                         fallbackUsed = true;
                     } catch (Throwable fbEx) {
-                        showTransientNotice("[" + engineShortName(engine) + " 异常] " + errMsg, bounds);
+                        showTransientNotice("[" + engineShortName(engine) + " 异常] " + errMsg, bounds, seq);
                         return;
                     }
                 } else {
-                    showTransientNotice("[" + engineShortName(engine) + " 异常] " + errMsg, bounds);
+                    showTransientNotice("[" + engineShortName(engine) + " 异常] " + errMsg, bounds, seq);
                     return;
                 }
             }
@@ -1230,13 +1263,19 @@ public final class ScreenTrService extends Service {
             String tag = hitCache ? "缓存" : (fallbackUsed ? "在线兜底" : engineShortName(engine));
             boolean hasManual = activeManualRegion(activePkgKey()) != null;
             String zoneTag = hasManual ? " · 框选区" : ((settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "");
-            liveStatus = tag + zoneTag + " · " + elapsed + " ms · 缓存 " + store.size() + " 条";
+            String metrics = stages + (hitCache ? "缓存命中" : run.details()) + " · 共 " + elapsed + "ms";
+            liveStatus = tag + zoneTag + " · " + metrics;
             recordHistory(tag, translated, english);
-            showSubtitle(translated, english, bounds, true);
-        } else if (seq == reqSeq.get() && (translated == null || translated.isEmpty())) {
+            renderSubtitle(translated, english, bounds, true, seq, tag + " · " + metrics);
+        } else if (seq == reqSeq.get()) {
+            main.post(() -> {
+                if (seq == reqSeq.get() && subtitleCard != null && (run.stream || run.timing)) {
+                    subtitleCard.setVisibility(View.GONE);
+                }
+            });
             liveStatus = engineShortName(engine) + " 返回空结果（可点悬浮球重扫或切引擎）";
             if (forced) {
-                showTransientNotice("[" + engineShortName(engine) + " 未输出译文，可点悬浮球重扫]", bounds);
+                showTransientNotice("[" + engineShortName(engine) + " 未输出译文，可点悬浮球重扫]", bounds, seq);
             }
         }
     }
@@ -1314,12 +1353,16 @@ public final class ScreenTrService extends Service {
                     if (pendingEnglish.isEmpty()) {
                         pendingEnglish = english;
                         pendingBounds = new Rect(scan.bounds);
+                        pendingStart = started;
+                        pendingOcrMs = now - started;
                         pendingLastSeenMs = now;
                         return;
                     }
                     if (GameTrOfflineText.isPrefixExtension(pendingEnglish, english)) {
                         pendingEnglish = english;
                         pendingBounds = new Rect(scan.bounds);
+                        pendingStart = started;
+                        pendingOcrMs = now - started;
                         pendingLastSeenMs = now;
                         liveStatus = "等待文字出完…";
                         return;
@@ -1327,6 +1370,8 @@ public final class ScreenTrService extends Service {
                     if (!GameTrOfflineText.isSameScreenText(english, pendingEnglish)) {
                         pendingEnglish = english;
                         pendingBounds = new Rect(scan.bounds);
+                        pendingStart = started;
+                        pendingOcrMs = now - started;
                         pendingLastSeenMs = now;
                         return;
                     }
@@ -1337,7 +1382,9 @@ public final class ScreenTrService extends Service {
                 } else {
                     pendingEnglish = "";
                 }
-                translateConfirmed(english, scan.bounds, started, forced);
+                long ocrMs = SystemClock.uptimeMillis() - started;
+                translateConfirmed(english, scan.bounds, forced ? started : pendingStart,
+                    forced ? ocrMs : pendingOcrMs, forced);
             } catch (Exception ex) {
                 liveStatus = "翻译异常：" + (ex.getMessage() == null ? "未知错误" : ex.getMessage());
             } finally {
@@ -1368,7 +1415,7 @@ public final class ScreenTrService extends Service {
                     long ms = SystemClock.uptimeMillis() - started;
                     liveStatus = "云端精翻完成 · " + ms + " ms（已入缓存）";
                     recordHistory("云端精翻", refined, src);
-                    showSubtitle(refined, src, new Rect(), true);
+                    renderSubtitle(refined, src, new Rect(), true, seq, liveStatus);
                 }
             } catch (Exception ex) {
                 liveStatus = "云端精翻失败：" + (ex.getMessage() == null ? "网络超时" : ex.getMessage());
@@ -1378,10 +1425,12 @@ public final class ScreenTrService extends Service {
         });
     }
 
-    private void showTransientNotice(String msg, Rect ocrBoundsCap) {
+    private void showTransientNotice(String msg, Rect ocrBoundsCap, int seq) {
         main.post(() -> {
+            if (seq != reqSeq.get() || paused) return;
             if (subtitleCard == null || subtitleView == null || !running || !inTargetApp) return;
             applySubtitleLayout(ocrBoundsCap);
+            performanceView.setVisibility(View.GONE);
             subtitleView.setText(msg);
             subtitleScroll.scrollTo(0, 0);
             subtitleCard.setVisibility(View.VISIBLE);
@@ -1389,13 +1438,24 @@ public final class ScreenTrService extends Service {
         });
     }
 
-    private void showSubtitle(String zh, String en, Rect ocrBoundsCap, boolean resetScroll) {
+    private void renderSubtitle(String zh, String en, Rect ocrBoundsCap, boolean resetScroll,
+                                int seq, String metrics) {
         main.post(() -> {
+            if (seq != reqSeq.get() || paused) return;
             if (subtitleCard == null || subtitleView == null || !running || !inTargetApp) return;
             applySubtitleLayout(ocrBoundsCap);
-            String display = settings.showSource() ? (zh + "\n原文 · " + en) : zh;
+            performanceView.setTextColor(settings.isSubtitleLight(this) ? 0xFF475569 : 0xFFCBD5E1);
+            performanceView.setVisibility(settings.showTiming() ? View.VISIBLE : View.GONE);
+            performanceView.setText(metrics);
+            String display = !zh.isEmpty() && settings.showSource() ? (zh + "\n原文 · " + en) : zh;
             subtitleView.setText(display);
             if (resetScroll) subtitleScroll.scrollTo(0, 0);
+            else subtitleScroll.post(() -> {
+                if (seq == reqSeq.get() && subtitleScroll != null && subtitleView != null
+                        && display.contentEquals(subtitleView.getText())) {
+                    subtitleScroll.scrollTo(0, subtitleView.getHeight());
+                }
+            });
             subtitleCard.setVisibility(View.VISIBLE);
             lastHideAt = SystemClock.uptimeMillis() + 9500L;
         });

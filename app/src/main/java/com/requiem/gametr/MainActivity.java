@@ -112,6 +112,10 @@ public final class MainActivity extends Activity {
     private TextView alphaLabel;
     private Switch lockSubSwitch;
 
+    private LinearLayout positionPreview;
+    private TextView positionTitle, positionText;
+    private boolean draggingSlider;
+    private final Runnable dismissPreview = this::hidePositionPreview;
     private LinearLayout previewBox;
     private TextView previewHandle;
     private TextView previewText;
@@ -366,6 +370,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        hidePositionPreview();
         main.removeCallbacks(refreshLoop);
         saveInputs();
         super.onPause();
@@ -395,6 +400,7 @@ public final class MainActivity extends Activity {
         subThemeBtns.clear();
         posBtns.clear();
         previewSampleBtns.clear();
+        hidePositionPreview();
         setContentView(buildRootLayout());
         selectTab(currentTab);
         updateUiState();
@@ -504,7 +510,7 @@ public final class MainActivity extends Activity {
         qtLp.rightMargin = dp(6);
         titleRow.addView(quickThemePill, qtLp);
 
-        TextView verChip = makePill("v0.5.5", pal.accentBg, pal.accent, pal.accentBorder);
+        TextView verChip = makePill("v0.5.6", pal.accentBg, pal.accent, pal.accentBorder);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -781,21 +787,25 @@ public final class MainActivity extends Activity {
             settings.setSubtitlePosition(TrSettings.POS_AUTO);
             notifyServiceSettingsChanged();
             updateUiState();
+            showPositionPreview();
         });
         addSegOption(posRow, posBtns, TrSettings.POS_TOP, "顶部", dp(5), v -> {
             settings.setSubtitlePosition(TrSettings.POS_TOP);
             notifyServiceSettingsChanged();
             updateUiState();
+            showPositionPreview();
         });
         addSegOption(posRow, posBtns, TrSettings.POS_BOTTOM, "底部", dp(5), v -> {
             settings.setSubtitlePosition(TrSettings.POS_BOTTOM);
             notifyServiceSettingsChanged();
             updateUiState();
+            showPositionPreview();
         });
         addSegOption(posRow, posBtns, TrSettings.POS_CUSTOM, "自定义", 0, v -> {
             settings.setSubtitlePosition(TrSettings.POS_CUSTOM);
             notifyServiceSettingsChanged();
             updateUiState();
+            showPositionPreview();
         });
         subCard.addView(posRow);
 
@@ -876,6 +886,12 @@ public final class MainActivity extends Activity {
                 updateSubtitlePreview();
             }
         );
+        addDivider(subCard);
+        addSwitchRow(subCard, "流式字幕", "边生成边显示，关闭后整段显示。缓存和非流式接口直接显示整段。",
+            settings.streaming(), settings::setStreaming);
+        addDivider(subCard);
+        addSwitchRow(subCard, "字幕性能统计", "显示 OCR、翻译耗时和可用的生成速度",
+            settings.showTiming(), settings::setShowTiming);
         addDivider(subCard);
         lockSubSwitch = addSwitchRow(
             subCard,
@@ -1138,6 +1154,7 @@ public final class MainActivity extends Activity {
     }
 
     private void selectTab(int tab) {
+        hidePositionPreview();
         currentTab = tab;
         if (tabHome != null) tabHome.setVisibility(tab == TAB_HOME ? View.VISIBLE : View.GONE);
         if (tabStyle != null) tabStyle.setVisibility(tab == TAB_STYLE ? View.VISIBLE : View.GONE);
@@ -1366,13 +1383,80 @@ public final class MainActivity extends Activity {
 
     private interface IntConsumer { void accept(int value); }
 
-    private static SeekBar.OnSeekBarChangeListener simpleSeek(IntConsumer onUserChange) {
+    private void hidePositionPreview() {
+        main.removeCallbacks(dismissPreview);
+        draggingSlider = false;
+        if (positionPreview != null) {
+            ViewGroup content = findViewById(android.R.id.content);
+            content.getOverlay().remove(positionPreview);
+            positionPreview = null;
+            positionTitle = null;
+            positionText = null;
+        }
+    }
+
+    private void showPositionPreview() {
+        ViewGroup content = findViewById(android.R.id.content);
+        int width = content.getWidth();
+        int height = content.getHeight();
+        if (width == 0 || height == 0) return;
+        main.removeCallbacks(dismissPreview);
+        if (positionPreview == null) {
+            positionPreview = new LinearLayout(this);
+            positionPreview.setOrientation(LinearLayout.VERTICAL);
+            positionTitle = new TextView(this);
+            positionTitle.setPadding(dp(10), dp(5), dp(10), dp(5));
+            positionTitle.setTextSize(11);
+            positionText = new TextView(this);
+            positionText.setPadding(dp(14), dp(4), dp(14), dp(10));
+            positionText.setLineSpacing(dpf(2), 1.05f);
+            positionPreview.addView(positionTitle);
+            positionPreview.addView(positionText);
+            // ViewGroupOverlay is visual only, so the slider keeps receiving touches.
+            content.getOverlay().add(positionPreview);
+        }
+        positionPreview.setBackground(previewBox.getBackground().getConstantState().newDrawable().mutate());
+        positionTitle.setText(TrSettings.POS_AUTO.equals(settings.subtitlePosition())
+            ? "自动避让 · 示例位置" : previewHandle.getText());
+        positionTitle.setVisibility(settings.subtitleLocked() ? View.GONE : View.VISIBLE);
+        positionTitle.setTextColor(previewHandle.getCurrentTextColor());
+        String sample = previewText.getText().toString();
+        if (settings.showSource()) sample += "\n原文 · " + previewSrc.getText();
+        positionText.setText(sample);
+        positionText.setTextSize(settings.subtitleTextSizeSp());
+        positionText.setTextColor(previewText.getCurrentTextColor());
+        positionText.setMaxHeight(dp(settings.subtitleMaxHeightDp()));
+
+        SubtitlePlacement placement = new SubtitlePlacement(settings, width, height,
+            getResources().getDisplayMetrics().density, false);
+        positionPreview.measure(View.MeasureSpec.makeMeasureSpec(placement.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST));
+        int boxHeight = positionPreview.getMeasuredHeight();
+        int left = (width - placement.width) / 2;
+        int top = (placement.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM
+            ? height - placement.offset - boxHeight : placement.offset;
+        top = Math.max(0, Math.min(top, height - boxHeight));
+        positionPreview.layout(left, top, left + placement.width, top + boxHeight);
+        if (!draggingSlider) main.postDelayed(dismissPreview, 1500);
+    }
+
+    private SeekBar.OnSeekBarChangeListener simpleSeek(IntConsumer onUserChange) {
         return new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                if (fromUser) onUserChange.accept(progress);
+                if (fromUser) {
+                    onUserChange.accept(progress);
+                    showPositionPreview();
+                }
             }
-            @Override public void onStartTrackingTouch(SeekBar bar) { }
-            @Override public void onStopTrackingTouch(SeekBar bar) { }
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+                draggingSlider = true;
+                showPositionPreview();
+            }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                draggingSlider = false;
+                main.removeCallbacks(dismissPreview);
+                main.postDelayed(dismissPreview, 1500);
+            }
         };
     }
 

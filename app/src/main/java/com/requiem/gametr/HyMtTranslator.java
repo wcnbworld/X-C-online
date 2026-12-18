@@ -44,7 +44,11 @@ final class HyMtTranslator {
     private volatile String activeDlLabel = "Hy-MT3-1.25bit";
     private long modelHandle = 0L;
 
+    private final android.content.SharedPreferences tuning;
+    private CpuTuner tuner;
+
     HyMtTranslator(Context context) {
+        tuning = context.getSharedPreferences("decode_rates", Context.MODE_PRIVATE);
         Context appContext = context.getApplicationContext();
         this.modelDir = new File(appContext.getNoBackupFilesDir(), "gguf-models");
         this.defaultModelFile = new File(modelDir, MODEL_FILENAME);
@@ -299,8 +303,8 @@ final class HyMtTranslator {
         }
         close();
         int cores = Runtime.getRuntime().availableProcessors();
-        // Pin to 4 big cores to avoid spilling onto low-clock efficiency cores on mobile SoCs.
-        int threads = Math.min(4, Math.max(2, cores));
+        tuner = new CpuTuner(tuning, path + "/" + f.lastModified(), cores);
+        int threads = tuner.select();
         long tLoad = SystemClock.uptimeMillis();
         long handle = XcLlamaJni.nativeLoadModel(path, 768, threads);
         if (handle == 0L) {
@@ -341,6 +345,12 @@ final class HyMtTranslator {
 
     synchronized String translate(
             String english, String customPath, Map<String, String> glossary, boolean preserveProperNouns) throws Exception {
+        return translate(english, customPath, glossary, preserveProperNouns, null);
+    }
+
+    synchronized String translate(
+            String english, String customPath, Map<String, String> glossary, boolean preserveProperNouns,
+            TranslationRun run) throws Exception {
         if (english == null || english.trim().isEmpty()) return "";
         String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n')).trim();
         if (cleaned.length() > 600) cleaned = cleaned.substring(0, 600).trim();
@@ -355,7 +365,8 @@ final class HyMtTranslator {
         int maxTokens = Math.max(64, Math.min(200, cleaned.length() + 32));
         long handle = ensureModel(customPath);
         lastUsedAt = SystemClock.uptimeMillis();
-        String json = XcLlamaJni.nativeComplete(handle, formatted, maxTokens);
+        int threads = tuner.select();
+        String json = XcLlamaJni.nativeComplete(handle, formatted, maxTokens, threads, run);
         lastUsedAt = SystemClock.uptimeMillis();
 
         if (json == null || json.trim().isEmpty()) return "";
@@ -366,6 +377,15 @@ final class HyMtTranslator {
         }
         lastPrefillMs = obj.optInt("promptEvalTimeMs", 0);
         lastDecodeMs = obj.optInt("generateTimeMs", 0);
+        int tokens = obj.optInt("tokensGenerated", 0);
+        tuner.record(threads, tokens, lastDecodeMs);
+        if (run != null) {
+            run.threads = threads;
+            run.loadMs = lastLoadMs;
+            run.prefillMs = lastPrefillMs;
+            run.decodeMs = lastDecodeMs;
+            run.generated = tokens;
+        }
         String raw = obj.optString("text", "");
         return cleanHyMtOutput(raw);
     }

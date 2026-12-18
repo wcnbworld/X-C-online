@@ -316,7 +316,13 @@ final class LocalLlmTranslator {
     }
 
     synchronized String translate(
-            String english, String customPath, Map<String, String> glossary, boolean preserveProperNouns) {
+            String english, String customPath, Map<String, String> glossary, boolean preserveProperNouns) throws Exception {
+        return translate(english, customPath, glossary, preserveProperNouns, null);
+    }
+
+    synchronized String translate(
+            String english, String customPath, Map<String, String> glossary, boolean preserveProperNouns,
+            TranslationRun run) throws Exception {
         if (english == null || english.trim().isEmpty()) return "";
         String cleaned = GameTrOfflineText.fixOcrNoise(english.replace("\r\n", "\n").replace('\r', '\n'));
         String instant = lookupAllInstant(cleaned, glossary);
@@ -342,7 +348,16 @@ final class LocalLlmTranslator {
         String prompt = "<|im_start|>user\n" + userMsg + "<|im_end|>\n<|im_start|>assistant\n";
         LlmInference llm = ensureEngine(customPath);
         lastUsedAt = SystemClock.uptimeMillis();
-        String raw = llm.generateResponse(prompt);
+        String raw;
+        if (run != null && run.stream) {
+            StringBuilder partial = new StringBuilder();
+            raw = llm.generateResponseAsync(prompt, (chunk, done) -> {
+                partial.append(chunk);
+                run.update(cleanOutput(partial.toString()));
+            }).get();
+        } else {
+            raw = llm.generateResponse(prompt);
+        }
         lastUsedAt = SystemClock.uptimeMillis();
         return cleanOutput(raw);
     }

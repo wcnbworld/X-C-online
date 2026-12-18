@@ -27,7 +27,10 @@ final class XcLlamaJni {
 
     static native long nativeLoadModel(String path, int contextSize, int threads);
     static native String nativeGetLastError();
-    static native String nativeComplete(long handle, String prompt, int maxTokens);
+    interface Progress {
+        void onTokens(byte[] utf8, int count, long decodeMs);
+    }
+    static native String nativeComplete(long handle, String prompt, int maxTokens, int threads, Progress progress);
     static native void nativeReleaseModel(long handle);
     static native String nativeGetSystemInfo();
 }

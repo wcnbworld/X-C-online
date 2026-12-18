@@ -42,6 +42,11 @@ final class OnlineTranslator {
     }
 
     String translate(String english, TrSettings settings, Map<String, String> glossary) throws Exception {
+        return translate(english, settings, glossary, null);
+    }
+
+    String translate(String english, TrSettings settings, Map<String, String> glossary,
+                     TranslationRun run) throws Exception {
         if (english == null || english.trim().isEmpty()) return "";
         if (!settings.hasOnlineConfig()) {
             return translateFreeOnline(english, glossary, settings.preserveProperNouns());
@@ -69,7 +74,7 @@ final class OnlineTranslator {
         JSONObject body = new JSONObject()
             .put("model", model)
             .put("messages", messages)
-            .put("stream", false)
+            .put("stream", run != null && run.stream)
             .put("temperature", 0.1)
             .put(model.startsWith("gpt-5") || model.matches("o[134].*") ? "max_completion_tokens" : "max_tokens", 200);
         if (model.startsWith("doubao-seed-") || model.startsWith("deepseek-")) {
@@ -89,8 +94,35 @@ final class OnlineTranslator {
             conn.setFixedLengthStreamingMode(payload.length);
             try (OutputStream out = conn.getOutputStream()) { out.write(payload); }
             int status = conn.getResponseCode();
+            if (run != null && run.stream && (status == 400 || status == 422)) {
+                conn.disconnect();
+                return translate(english, settings, glossary, null);
+            }
             if (status < 200 || status >= 300) {
                 throw new IllegalStateException("在线接口返回 HTTP " + status);
+            }
+            if (run != null && run.stream && conn.getContentType() != null
+                    && conn.getContentType().contains("text/event-stream")) {
+                StringBuilder content = new StringBuilder();
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (!line.startsWith("data:")) continue;
+                        String data = line.substring(5).trim();
+                        if (data.equals("[DONE]")) return clean(content.toString());
+                        if (data.isEmpty()) continue;
+                        JSONObject choice = new JSONObject(data).getJSONArray("choices").optJSONObject(0);
+                        if (choice == null) continue;
+                        JSONObject delta = choice.optJSONObject("delta");
+                        if (delta != null && !delta.isNull("content")) {
+                            content.append(delta.optString("content", ""));
+                            run.update(clean(content.toString()));
+                        }
+                        if ("stop".equals(choice.optString("finish_reason"))) return clean(content.toString());
+                    }
+                    throw new java.io.IOException("在线翻译流中断");
+                }
             }
             try (InputStream in = conn.getInputStream(); ByteArrayOutputStream data = new ByteArrayOutputStream()) {
                 byte[] buf = new byte[8192];
