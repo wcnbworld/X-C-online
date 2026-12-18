@@ -934,7 +934,9 @@ public final class MainActivity extends Activity {
         presetDlBtn = makePrimaryButton("下载", 0xFF4F46E5);
         presetDlBtn.setOnClickListener(v -> {
             ModelPreset mp = selectedPreset();
-            if (mp.isGguf) {
+            if (mp.isMarian()) {
+                MarianFiles.download(hyMt, () -> main.post(this::updateUiState));
+            } else if (mp.isGguf) {
                 hyMt.startDownloadPreset(mp.urls, mp.filename, mp.minBytes, mp.label, () -> main.post(this::updateUiState));
             } else {
                 localLlm.startDownload(() -> main.post(this::updateUiState));
@@ -943,7 +945,9 @@ public final class MainActivity extends Activity {
         presetTestBtn = makeTonalButton("测试", pal.accentBg, pal.accent, pal.accentBorder);
         presetTestBtn.setOnClickListener(v -> {
             ModelPreset mp = selectedPreset();
-            if (mp.isGguf) {
+            if (mp.isMarian()) {
+                testMarian();
+            } else if (mp.isGguf) {
                 File f = hyMt.presetFile(mp.filename);
                 String targetPath = f.getAbsolutePath();
                 Toast.makeText(this, "正在测试 " + mp.label + "…", Toast.LENGTH_SHORT).show();
@@ -964,7 +968,10 @@ public final class MainActivity extends Activity {
         presetDelBtn = makeTonalButton("删", pal.dangerBg, pal.dangerText, pal.dangerBorder);
         presetDelBtn.setOnClickListener(v -> {
             ModelPreset mp = selectedPreset();
-            if (mp.isGguf) {
+            if (mp.isMarian()) {
+                MarianFiles.remove(hyMt.presetFile(mp.id));
+                updateUiState();
+            } else if (mp.isGguf) {
                 hyMt.removePresetFile(mp.filename, () -> main.post(this::updateUiState));
             } else {
                 localLlm.remove("", () -> main.post(this::updateUiState));
@@ -1792,6 +1799,34 @@ public final class MainActivity extends Activity {
         return MODEL_PRESETS[0];
     }
 
+    private boolean testingMarian;
+
+    private void testMarian() {
+        if (testingMarian) return;
+        testingMarian = true;
+        updatePresetCard();
+        new Thread(() -> {
+            long start = android.os.SystemClock.uptimeMillis();
+            String result;
+            try (MarianTranslator model = new MarianTranslator(hyMt.presetFile(MarianFiles.ID))) {
+                long loaded = android.os.SystemClock.uptimeMillis();
+                String zh = model.translate("You do not have enough gold to buy this item.", null);
+                result = "Marian 加载 " + (loaded - start) + " ms · 翻译 "
+                    + (android.os.SystemClock.uptimeMillis() - loaded) + " ms · " + zh;
+            } catch (Exception | LinkageError error) {
+                result = "Marian 测试失败：" + error.getMessage();
+            }
+            String message = result;
+            main.post(() -> {
+                testingMarian = false;
+                if (isDestroyed()) return;
+                ScreenTrService.liveStatus = message;
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                updateUiState();
+            });
+        }, "marian-test").start();
+    }
+
     private void updatePresetCard() {
         if (presetStatusText == null || presetDlBtn == null || activatePreset == null) return;
         ModelPreset mp = selectedPreset();
@@ -1800,10 +1835,20 @@ public final class MainActivity extends Activity {
         activatePreset.setVisibility(ready ? View.VISIBLE : View.GONE);
         activatePreset.setEnabled(!active);
         activatePreset.setText(active ? "当前使用中" : "使用此模型");
-        if (presetTestBtn != null) presetTestBtn.setEnabled(ready);
+        boolean working = mp.isMarian() && (MarianFiles.busy() || testingMarian);
+        presetTestBtn.setEnabled(ready && !working);
+        presetDelBtn.setEnabled(!working);
         presetTagText.setText(mp.tag);
         presetDescText.setText(mp.desc);
-        if (mp.isGguf) {
+        if (mp.isMarian()) {
+            String status = ready ? "已就绪 · 120 MB" : MarianFiles.status();
+            presetStatusText.setText(testingMarian ? "正在测试…" : status);
+            presetStatusText.setTextColor(ready ? pal.emeraldText : pal.textSecondary);
+            presetDlBtn.setEnabled(!ready && !working);
+            presetDlBtn.setText(ready ? "已就绪" : working ? "下载中…" : mp.dlLabel);
+            presetDlBtn.setBackground(makeRoundedDrawable(ready ? pal.emeraldBg : 0xFF4F46E5, Color.TRANSPARENT, 12));
+            presetDlBtn.setTextColor(ready ? pal.emeraldText : Color.WHITE);
+        } else if (mp.isGguf) {
             if (hyMt.downloading()) {
                 presetStatusText.setText(hyMt.status());
                 presetStatusText.setTextColor(pal.accent);

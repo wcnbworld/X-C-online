@@ -882,7 +882,8 @@ final class GameTrOfflineText {
     }
 
     private static final Set<String> PROPER_NOUN_STOP = new HashSet<>(java.util.Arrays.asList(
-        "pancake", "pancakes",
+        "pancake", "pancakes", "gold", "coins", "potion", "potions", "health", "mana",
+        "morning", "today", "tomorrow", "yesterday", "sometime", "this", "that", "the",
         "i", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
         "january", "february", "march", "april", "may", "june", "july", "august",
         "september", "october", "november", "december",
@@ -945,7 +946,9 @@ final class GameTrOfflineText {
     static List<String> extractProperNouns(String text) {
         if (text == null || text.trim().isEmpty()) return Collections.emptyList();
         Set<String> found = new LinkedHashSet<>();
-        String[] lines = text.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        // A comma before a visual line break keeps the next word mid-sentence.
+        String[] lines = text.replace("\r\n", "\n").replace('\r', '\n')
+            .replaceAll(",[ \\t]*\\n[ \\t]*", ", ").split("\n");
         Pattern tokPat = Pattern.compile("[A-Za-z]+(?:'[A-Za-z]+)?|[.!?:;\\n]|\\s+|[^A-Za-z.!?:;\\s]+");
         for (String rawLine : lines) {
             String line = rawLine.trim();

@@ -34,8 +34,11 @@ final class ModelPreset {
     }
 
     boolean ready(HyMtTranslator gguf, LocalLlmTranslator task) {
+        if (isMarian()) return MarianFiles.ready(gguf.presetFile(id));
         return isGguf ? gguf.isPresetReady(filename, minBytes) : task.hasDefault15B();
     }
+
+    boolean isMarian() { return MarianFiles.ID.equals(id); }
 
     static final ModelPreset[] MODEL_PRESETS = new ModelPreset[] {
         new ModelPreset(
@@ -107,6 +110,11 @@ final class ModelPreset {
                 "https://huggingface.co/SakuraLLM/Sakura-1.5B-Qwen2.5-v1.0-GGUF/resolve/main/sakura-1.5b-qwen2.5-v1.0-iq4xs.gguf"
             },
             "下载 Sakura"
+        ),
+        new ModelPreset(
+            MarianFiles.ID, "Marian 英译中", "Marian OPUS-MT 英译中（120 MB）",
+            "ONNX · INT8", "Helsinki-NLP 英译简中专用模型，Xenova 量化版。仅支持英文输入。",
+            MarianFiles.ID, MarianFiles.SIZE, false, new String[0], "下载 120M"
         )
     };
 }

@@ -77,7 +77,7 @@ public final class ScreenTrService extends Service {
     private static final int NOTIF_ID = 1001;
     private static final int MAX_CAPTURE_DIM = 1920;
     private final PixelReader pixelReader = new PixelReader();
-    private static final long QWEN_IDLE_RELEASE_MS = 45_000L;
+    private static final long QWEN_IDLE_RELEASE_MS = 120_000L;
     private static final long HYMT_IDLE_RELEASE_MS = 120_000L;
     private static final int MAX_HISTORY = 20;
 
@@ -118,6 +118,19 @@ public final class ScreenTrService extends Service {
 
     private TrSettings settings;
     private GameTrStore store;
+    private MarianTranslator marian;
+    private long marianLastUsed;
+
+    private void releaseMarian() {
+        if (marian == null) return;
+        try {
+            marian.close();
+        } catch (ai.onnxruntime.OrtException error) {
+            android.util.Log.w("Marian", "Closing model", error);
+        }
+        marian = null;
+    }
+
     private HyMtTranslator hyMt;
     private LocalLlmTranslator localLlm;
     private OnlineTranslator online;
@@ -177,11 +190,13 @@ public final class ScreenTrService extends Service {
                 return;
             }
             if (!paused && !busy) {
-                captureAndTranslate(forceNext);
+                boolean forced = forceNext;
                 forceNext = false;
+                captureAndTranslate(forced);
                 if (now - lastIdleCheckAt >= 15_000L) {
                     lastIdleCheckAt = now;
                     worker.execute(() -> {
+                        if (SystemClock.uptimeMillis() - marianLastUsed >= HYMT_IDLE_RELEASE_MS) releaseMarian();
                         if (hyMt != null) hyMt.releaseIfIdle(HYMT_IDLE_RELEASE_MS);
                         if (localLlm != null) localLlm.releaseIfIdle(QWEN_IDLE_RELEASE_MS);
                     });
@@ -298,6 +313,7 @@ public final class ScreenTrService extends Service {
         super.onTrimMemory(level);
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
             worker.execute(() -> {
+                releaseMarian();
                 if (hyMt != null) hyMt.close();
                 if (localLlm != null) localLlm.close();
             });
@@ -307,6 +323,7 @@ public final class ScreenTrService extends Service {
     @Override public void onLowMemory() {
         super.onLowMemory();
         worker.execute(() -> {
+            releaseMarian();
             if (hyMt != null) hyMt.close();
             if (localLlm != null) localLlm.close();
         });
@@ -378,6 +395,8 @@ public final class ScreenTrService extends Service {
             forceNext = true;
             liveStatus = "已进入目标应用，翻译运行中";
         } else {
+            reqSeq.incrementAndGet();
+            pendingEnglish = "";
             if (orbView != null) orbView.setVisibility(View.GONE);
             if (subtitleCard != null) subtitleCard.setVisibility(View.GONE);
             hideOrbMenu();
@@ -387,6 +406,7 @@ public final class ScreenTrService extends Service {
             regionFilter.reset();
             liveStatus = "待机中（等待进入白名单应用）";
             worker.execute(() -> {
+                releaseMarian();
                 if (hyMt != null) hyMt.close();
                 if (localLlm != null) localLlm.close();
             });
@@ -690,6 +710,7 @@ public final class ScreenTrService extends Service {
         }
         addOrbMenuItem("立即重扫当前画面", () -> {
             paused = false;
+            reqSeq.incrementAndGet();
             if (orbView != null) {
                 orbView.setText("TR");
                 ((GradientDrawable) orbView.getBackground()).setColor(0xCC2563EB);
@@ -1181,6 +1202,7 @@ public final class ScreenTrService extends Service {
         if (now - pendingLastSeenMs < requiredSettleMs(pendingEnglish)) return;
         final long started = pendingStart;
         final long ocrMs = pendingOcrMs;
+        final int seq = reqSeq.incrementAndGet();
         final String settled = pendingEnglish;
         final Rect settledBounds = new Rect(pendingBounds);
         pendingEnglish = "";
@@ -1188,7 +1210,7 @@ public final class ScreenTrService extends Service {
         worker.execute(() -> {
             try {
                 if (!isRecentlyTranslated(settled)) {
-                    translateConfirmed(settled, settledBounds, started, ocrMs, false);
+                    translateConfirmed(settled, settledBounds, started, ocrMs, false, seq);
                 }
             } finally {
                 busy = false;
@@ -1196,13 +1218,13 @@ public final class ScreenTrService extends Service {
         });
     }
 
-    private void translateConfirmed(String english, Rect bounds, long started, long ocrMs, boolean forced) {
-        if (english == null || english.isEmpty()) return;
-        final int seq = reqSeq.incrementAndGet();
+    private void translateConfirmed(String english, Rect bounds, long started, long ocrMs, boolean forced, int seq) {
+        if (!running || paused || !inTargetApp || seq != reqSeq.get() || english == null || english.isEmpty()) return;
         String engine = settings.engine();
         long waitMs = Math.max(0, SystemClock.uptimeMillis() - started - ocrMs);
         String stages = "OCR " + ocrMs + "ms · 等待 " + waitMs + "ms · ";
-        TranslationRun run = new TranslationRun(settings, (partial, rate) -> {
+        TranslationRun run = new TranslationRun(settings,
+                () -> running && !paused && inTargetApp && seq == reqSeq.get(), (partial, rate) -> {
             if (seq != reqSeq.get() || !engine.equals(settings.engine()) || paused) return;
             String status = engineShortName(engine) + " · 生成中" + rate;
             liveStatus = status;
@@ -1217,15 +1239,34 @@ public final class ScreenTrService extends Service {
         String timing = "缓存命中";
         String tag = engineShortName(engine) + (local ? " · " + policy.label : "");
         if (!hitCache) {
+            if (!run.current.getAsBoolean()) return;
             boolean keepNames = settings.preserveProperNouns();
             Throwable failure = null;
             try {
                 ModelPreset preset = ModelPreset.find(engine);
+                if (!MarianFiles.ID.equals(engine)) releaseMarian();
                 if (preset != null) {
                     if (!preset.ready(hyMt, localLlm)) {
                         throw new IllegalStateException("请先下载 " + preset.shortName);
                     }
-                    if (preset.isGguf) {
+                    if (preset.isMarian()) {
+                        localLlm.close();
+                        hyMt.close();
+                        translated = HyMtTranslator.lookupAllInstant(english, glossary);
+                        if (translated == null) {
+                            long start = SystemClock.uptimeMillis();
+                            if (marian == null) marian = new MarianTranslator(hyMt.presetFile(preset.id));
+                            run.loadMs = SystemClock.uptimeMillis() - start;
+                            run.backend = "ONNX CPU";
+                            marianLastUsed = SystemClock.uptimeMillis();
+                            GameTrOfflineText.MaskedText masked = keepNames
+                                ? GameTrOfflineText.maskProperNouns(english, glossary)
+                                : new GameTrOfflineText.MaskedText(english, java.util.Collections.emptyMap());
+                            translated = marian.translate(masked.text, run, masked.tokens);
+                        } else {
+                            run.backend = "词表";
+                        }
+                    } else if (preset.isGguf) {
                         localLlm.close();
                         String path = hyMt.presetFile(preset.filename).getAbsolutePath();
                         translated = hyMt.translate(english, path, glossary, keepNames, run);
@@ -1257,7 +1298,7 @@ public final class ScreenTrService extends Service {
             } catch (Exception | LinkageError ex) {
                 failure = ex;
             }
-            if (seq != reqSeq.get() || !engine.equals(settings.engine())) return;
+            if (!run.current.getAsBoolean() || !engine.equals(settings.engine())) return;
             timing = (local ? "本地 " : "在线 ") + run.details(SystemClock.uptimeMillis() - run.started);
             String reason = local ? policy.reason(english, translated, failure != null) : null;
             if (reason != null && policy == settings.fallbackPolicy()) {
@@ -1269,6 +1310,7 @@ public final class ScreenTrService extends Service {
                         throw new IllegalStateException("在线无有效输出");
                     }
                     translated = result;
+                    run.incomplete = false;
                     failure = null;
                     tag = engineShortName(engine) + " → 在线兜底（" + reason + "）";
                 } catch (Exception ex) {
@@ -1279,7 +1321,7 @@ public final class ScreenTrService extends Service {
                 }
                 timing += " · 在线 " + (SystemClock.uptimeMillis() - networkStart) + "ms";
             }
-            if (seq != reqSeq.get()) return;
+            if (!run.current.getAsBoolean()) return;
             if (failure != null || translated == null || translated.trim().isEmpty()
                     || GameTrOfflineText.isPromptLeak(translated)) {
                 String error = failure == null ? "无有效译文" : failure.getMessage();
@@ -1289,20 +1331,24 @@ public final class ScreenTrService extends Service {
                 return;
             }
             translated = GameTrOfflineText.joinSingleParagraphTranslation(english, translated);
-            if (reason == null && (!local || !GameTrOfflineText.isGarbledTranslation(english, translated))) {
+            if (!run.incomplete && reason == null && (!local || !GameTrOfflineText.isGarbledTranslation(english, translated))) {
                 store.put(cacheKey, english, translated);
             }
         }
         if (seq == reqSeq.get()) {
-            lastEnglish = english;
-            lastTranslated = translated;
-            rememberRecentSource(english);
+            if (run.incomplete) {
+                translated += "…（未完成）";
+            } else {
+                lastEnglish = english;
+                lastTranslated = translated;
+                rememberRecentSource(english);
+            }
             long elapsed = SystemClock.uptimeMillis() - started;
             boolean hasManual = activeManualRegion(activePkgKey()) != null;
             String zoneTag = hasManual ? " · 框选区" : ((settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "");
             String metrics = stages + timing + " · 共 " + elapsed + "ms";
             liveStatus = tag + zoneTag + " · " + metrics;
-            recordHistory(tag, translated, english);
+            if (!run.incomplete) recordHistory(tag, translated, english);
             renderSubtitle(translated, english, bounds, true, seq, tag + " · " + metrics);
         }
     }
@@ -1317,6 +1363,7 @@ public final class ScreenTrService extends Service {
         try {
             img = imageReader.acquireLatestImage();
             if (img == null) {
+                if (forced) forceNext = true;
                 flushPendingIfReady(forced);
                 return;
             }
@@ -1357,6 +1404,7 @@ public final class ScreenTrService extends Service {
             if (img != null) img.close();
         }
 
+        final int seq = reqSeq.get();
         final Bitmap frameBitmap = bmp;
         final String pkgKey = activePkgKey();
         final boolean isSceneCut = sceneCut;
@@ -1365,7 +1413,9 @@ public final class ScreenTrService extends Service {
         worker.execute(() -> {
             long started = SystemClock.uptimeMillis();
             try {
+                if (seq != reqSeq.get()) return;
                 GameTrOcr.Scan scan = runAdaptiveOcr(frameBitmap, masks, frameChangedCells, forced, isSceneCut, pkgKey);
+                if (seq != reqSeq.get()) return;
                 String english = GameTrOfflineText.fixOcrNoise(scan.text);
                 if (english.isEmpty()) {
                     return;
@@ -1390,8 +1440,9 @@ public final class ScreenTrService extends Service {
                     pendingEnglish = "";
                 }
                 long ocrMs = SystemClock.uptimeMillis() - started;
+                if (!reqSeq.compareAndSet(seq, seq + 1)) return;
                 translateConfirmed(english, scan.bounds, forced ? started : pendingStart,
-                    forced ? ocrMs : pendingOcrMs, forced);
+                    forced ? ocrMs : pendingOcrMs, forced, seq + 1);
             } catch (Exception ex) {
                 liveStatus = "翻译异常：" + (ex.getMessage() == null ? "未知错误" : ex.getMessage());
             } finally {
@@ -1549,11 +1600,17 @@ public final class ScreenTrService extends Service {
 
     @Override public void onDestroy() {
         running = false;
+        reqSeq.incrementAndGet();
         main.removeCallbacks(pollTask);
-        pixelReader.close();
         if (online != null) online.cancel();
-        if (hyMt != null) hyMt.close();
-        if (localLlm != null) localLlm.close();
+        // Model close takes the inference lock. Keep that wait off the UI thread.
+        worker.execute(() -> {
+            pixelReader.close();
+            releaseMarian();
+            if (hyMt != null) hyMt.close();
+            if (localLlm != null) localLlm.close();
+        });
+        worker.shutdown();
         if (store != null) store.close();
         if (virtualDisplay != null) virtualDisplay.release();
         if (imageReader != null) imageReader.close();
@@ -1563,7 +1620,6 @@ public final class ScreenTrService extends Service {
         hideRegionSelector();
         if (orbView != null) { try { wm.removeView(orbView); } catch (Exception ignored) { } }
         if (subtitleCard != null) { try { wm.removeView(subtitleCard); } catch (Exception ignored) { } }
-        worker.shutdownNow();
         liveStatus = "已停止";
         super.onDestroy();
     }

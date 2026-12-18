@@ -143,7 +143,10 @@ final class HyMtTranslator {
                 boolean ok = false;
                 for (String urlStr : urls) {
                     try {
-                        long expected = downloadFileResumable(urlStr, tmp, onUpdate);
+                        long expected = downloadFileResumable(urlStr, tmp, activeDlLabel, message -> {
+                            status = message;
+                            if (onUpdate != null) onUpdate.run();
+                        });
                         if (tmp.isFile() && tmp.length() >= minBytes
                                 && (expected <= 0L || tmp.length() == expected)) {
                             if (dst.exists()) dst.delete();
@@ -184,7 +187,7 @@ final class HyMtTranslator {
         try { return Long.parseLong(tail); } catch (Exception ignored) { return -1L; }
     }
 
-    private long downloadFileResumable(String urlStr, File target, Runnable onUpdate) throws Exception {
+    static long downloadFileResumable(String urlStr, File target, String label, java.util.function.Consumer<String> progress) throws Exception {
         long existing = target.isFile() ? target.length() : 0L;
         URL curUrl = new URL(urlStr);
         HttpURLConnection conn = null;
@@ -230,7 +233,7 @@ final class HyMtTranslator {
                 total = conn.getContentLengthLong();
                 done = 0L;
             }
-            String prefix = (append ? "正在续传 " : "正在下载 ") + activeDlLabel + "：";
+            String prefix = (append ? "正在续传 " : "正在下载 ") + label + "：";
             long lastUi = 0L;
             try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(target, append)) {
                 byte[] buf = new byte[65536];
@@ -241,14 +244,15 @@ final class HyMtTranslator {
                     long now = System.currentTimeMillis();
                     if (now - lastUi >= 350) {
                         lastUi = now;
+                        String message;
                         long mb = done / (1024L * 1024L);
                         if (total > 0) {
                             int pct = (int) Math.min(100, (done * 100L) / total);
-                            status = prefix + mb + " MB / " + (total / (1024L * 1024L)) + " MB（" + pct + "%）";
+                            message = prefix + mb + " MB / " + (total / (1024L * 1024L)) + " MB（" + pct + "%）";
                         } else {
-                            status = prefix + mb + " MB…";
+                            message = prefix + mb + " MB…";
                         }
-                        if (onUpdate != null) onUpdate.run();
+                        progress.accept(message);
                     }
                 }
             }
@@ -364,6 +368,7 @@ final class HyMtTranslator {
 
         int maxTokens = Math.max(64, Math.min(200, cleaned.length() + 32));
         long handle = ensureModel(customPath);
+        if (run != null && !run.current.getAsBoolean()) return "";
         lastUsedAt = SystemClock.uptimeMillis();
         int threads = tuner.select();
         String json = XcLlamaJni.nativeComplete(handle, formatted, maxTokens, threads, run);
@@ -378,8 +383,10 @@ final class HyMtTranslator {
         lastPrefillMs = obj.optInt("promptEvalTimeMs", 0);
         lastDecodeMs = obj.optInt("generateTimeMs", 0);
         int tokens = obj.optInt("tokensGenerated", 0);
-        tuner.record(threads, tokens, lastDecodeMs);
+        boolean incomplete = obj.optBoolean("incomplete", false);
+        if (!incomplete) tuner.record(threads, tokens, lastDecodeMs);
         if (run != null) {
+            run.incomplete = incomplete;
             run.threads = threads;
             run.loadMs = lastLoadMs;
             run.prefillMs = lastPrefillMs;
@@ -455,7 +462,7 @@ final class HyMtTranslator {
         return GameTrOfflineText.cleanLlmOutput(s);
     }
 
-    private static String lookupAllInstant(String text, Map<String, String> glossary) {
+    static String lookupAllInstant(String text, Map<String, String> glossary) {
         StringBuilder out = new StringBuilder();
         for (String raw : text.split("\n")) {
             String line = raw.trim();

@@ -352,7 +352,11 @@ final class LocalLlmTranslator {
         String prompt = "<|im_start|>user\n" + userMsg + "<|im_end|>\n<|im_start|>assistant\n";
         long loadStart = SystemClock.uptimeMillis();
         LlmInference llm = ensureEngine(customPath);
-        if (run != null) run.loadMs = SystemClock.uptimeMillis() - loadStart;
+        if (run != null) {
+            run.loadMs = SystemClock.uptimeMillis() - loadStart;
+            run.backend = backendLabel;
+            if (!run.current.getAsBoolean()) return "";
+        }
         lastUsedAt = SystemClock.uptimeMillis();
         String raw;
         if (run != null && (run.stream || run.timing)) {

@@ -4,9 +4,13 @@ import android.os.SystemClock;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 
 final class TranslationRun implements XcLlamaJni.Progress {
     final long started = SystemClock.uptimeMillis();
+    final BooleanSupplier current;
+    String backend = "";
+    boolean incomplete;
     final boolean stream;
     final boolean timing;
     final BiConsumer<String, String> preview;
@@ -14,17 +18,20 @@ final class TranslationRun implements XcLlamaJni.Progress {
     int threads, generated;
     private long lastUpdate;
 
-    TranslationRun(TrSettings settings, BiConsumer<String, String> preview) {
+    TranslationRun(TrSettings settings, BooleanSupplier current, BiConsumer<String, String> preview) {
+        this.current = current;
         stream = settings.streaming();
         timing = settings.showTiming();
         this.preview = preview;
     }
 
-    @Override public void onTokens(byte[] bytes, int count, long elapsed) {
+    @Override public boolean onTokens(byte[] bytes, int count, long elapsed) {
+        if (!current.getAsBoolean()) return false;
         generated = count;
         decodeMs = elapsed;
         String raw = new String(bytes, StandardCharsets.UTF_8);
         if (!raw.endsWith("\uFFFD")) update(HyMtTranslator.cleanHyMtOutput(raw));
+        return true;
     }
 
     void update(String text) {
@@ -48,6 +55,7 @@ final class TranslationRun implements XcLlamaJni.Progress {
 
     String details(long duration) {
         String result = duration + "ms";
+        if (!backend.isEmpty()) result += " · " + backend;
         if (threads == 0 && loadMs > 0) result += " · 加载 " + loadMs + "ms";
         if (firstMs >= 0) result += " · 首段 " + firstMs + "ms";
         if (threads > 0) result += " · 加载 " + loadMs + "ms · 预填 " + prefillMs

@@ -4,6 +4,15 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ModelPresetTest {
+    @Test public void marianUsesIndependentOnnxSelection() {
+        ModelPreset model = ModelPreset.find("marian-en-zh-int8");
+        assertTrue(model.isMarian());
+        assertFalse(model.isGguf);
+        assertEquals(119493498L, model.minBytes);
+        assertEquals("保存进度", HyMtTranslator.lookupAllInstant("Save", java.util.Collections.singletonMap("save", "保存进度")));
+        assertNull(HyMtTranslator.lookupAllInstant("Save\nThe moon has fallen.", null));
+    }
+
     @Test public void eachLibraryModelHasAnIndependentSelection() {
         for (ModelPreset model : ModelPreset.MODEL_PRESETS) {
             assertSame(model, ModelPreset.find(model.id));

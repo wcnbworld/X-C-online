@@ -75,6 +75,7 @@ struct LlamaCtx {
     llama_context *ctx = nullptr;
     int n_threads = 4;
     uint32_t n_batch = 256;
+    std::vector<llama_token> prompt_tokens;
 };
 
 std::string jstr(JNIEnv *env, jstring s) {
@@ -212,7 +213,7 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
     if (progress) {
         jclass cls = env->GetObjectClass(progress);
         if (!cls) return nullptr;
-        on_tokens = env->GetMethodID(cls, "onTokens", "([BIJ)V");
+        on_tokens = env->GetMethodID(cls, "onTokens", "([BIJ)Z");
         env->DeleteLocalRef(cls);
         if (!on_tokens) return nullptr;
     }
@@ -220,7 +221,6 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
     const llama_vocab *vocab = llama_model_get_vocab(h->model);
     const std::string text = jstr(env, prompt);
 
-    llama_memory_clear(llama_get_memory(h->ctx), true);
 
     std::vector<llama_token> tokens = tokenize(vocab, text, false, true);
     if (tokens.empty()) {
@@ -247,8 +247,23 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
     llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
 
     const int64_t t0 = llama_time_us();
+    // Retain only the exact common prompt prefix. Re-evaluate at least one
+    // token for fresh logits and discard every generated token from last turn.
+    auto memory = llama_get_memory(h->ctx);
+    size_t shared = 0;
+    while (shared < h->prompt_tokens.size() && shared + 1 < tokens.size()
+           && tokens[shared] == h->prompt_tokens[shared]) {
+        ++shared;
+    }
+    h->prompt_tokens.clear();
+    if (!shared || llama_memory_seq_pos_min(memory, 0) != 0 ||
+        !llama_memory_seq_rm(memory, 0, static_cast<llama_pos>(shared), -1) ||
+        llama_memory_seq_pos_max(memory, 0) != static_cast<llama_pos>(shared - 1)) {
+        llama_memory_clear(memory, false);
+        shared = 0;
+    }
     const size_t chunk = std::max<size_t>(1, h->n_batch);
-    for (size_t pos = 0; pos < tokens.size(); pos += chunk) {
+    for (size_t pos = shared; pos < tokens.size(); pos += chunk) {
         int32_t n_eval = static_cast<int32_t>(std::min(chunk, tokens.size() - pos));
         llama_batch batch = llama_batch_get_one(tokens.data() + pos, n_eval);
         if (llama_decode(h->ctx, batch) != 0) {
@@ -256,10 +271,12 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
             return env->NewStringUTF("{\"text\":\"\",\"error\":\"prompt decode failed\"}");
         }
     }
+    h->prompt_tokens = tokens;
     const int64_t t1 = llama_time_us();
 
     std::string out;
     int n_gen = 0;
+    bool timed_out = false;
     int64_t last_update = 0;
     const int max_room = static_cast<int>(ctx_limit) - static_cast<int>(tokens.size()) - 2;
     const int req_limit = maxTokens > 0 ? maxTokens : 160;
@@ -286,6 +303,7 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
             break;
         }
         if (!out.empty() && llama_time_us() > deadline_us) {
+            timed_out = true;
             break;
         }
         const int64_t now = llama_time_us();
@@ -299,15 +317,20 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
             }
             env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(out.size()),
                                     reinterpret_cast<const jbyte *>(out.data()));
-            env->CallVoidMethod(progress, on_tokens, bytes, n_gen, static_cast<jlong>((now - t1) / 1000));
+            jboolean keep_going = env->CallBooleanMethod(progress, on_tokens, bytes, n_gen,
+                                                         static_cast<jlong>((now - t1) / 1000));
             env->DeleteLocalRef(bytes);
-            if (env->ExceptionCheck()) {
+            if (env->ExceptionCheck() || !keep_going) {
                 llama_sampler_free(smpl);
                 return nullptr;
             }
         }
         llama_batch nb = llama_batch_get_one(&id, 1);
-        if (llama_decode(h->ctx, nb) != 0) break;
+        if (llama_decode(h->ctx, nb) != 0) {
+            h->prompt_tokens.clear();
+            llama_sampler_free(smpl);
+            return env->NewStringUTF("{\"text\":\"\",\"error\":\"generation decode failed\"}");
+        }
     }
     const int64_t t2 = llama_time_us();
     llama_sampler_free(smpl);
@@ -316,6 +339,7 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
     const long gen_ms = static_cast<long>((t2 - t1) / 1000);
     std::string json = "{\"text\":\"" + json_escape(out) +
         "\",\"tokensGenerated\":" + std::to_string(n_gen) +
+        ",\"incomplete\":" + (timed_out || n_gen == limit ? "true" : "false") +
         ",\"promptEvalTimeMs\":" + std::to_string(prompt_ms) +
         ",\"generateTimeMs\":" + std::to_string(gen_ms) + "}";
     return env->NewStringUTF(json.c_str());

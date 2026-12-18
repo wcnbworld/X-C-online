@@ -9,6 +9,13 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class GameTrOfflineTextTest {
+    @Test public void distinguishesWrappedNameFromCommonWords() {
+        GameTrOfflineText.MaskedText masked = GameTrOfflineText.maskProperNouns(
+            "Sometime in the past,\nKin seemed different from my kin. We made Pancakes today.", null);
+        assertEquals("Sometime in the past,\nXNAME0X seemed different from my kin. We made Pancakes today.", masked.text);
+        assertEquals("Kin", GameTrOfflineText.unmaskProperNouns("XNAME0X", masked.tokens));
+    }
+
     @Test
     public void treatsMinorHudNoiseAsSameScreenText() {
         String a = "I am sorry to bother you at this late hour";
