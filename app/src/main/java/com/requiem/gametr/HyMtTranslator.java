@@ -360,7 +360,7 @@ final class HyMtTranslator {
         Map<String, String> effectiveGlossary =
             GameTrOfflineText.buildEffectiveGlossary(cleaned, glossary, preserveProperNouns);
         String userPrompt = buildHyMtPrompt(cleaned, effectiveGlossary);
-        String formatted = "<｜hy_begin▁of▁sentence｜><｜hy_User｜>" + userPrompt + "<｜hy_Assistant｜>";
+        String formatted = formatPrompt(activeModelFile(customPath).getName(), userPrompt);
 
         int maxTokens = Math.max(64, Math.min(200, cleaned.length() + 32));
         long handle = ensureModel(customPath);
@@ -388,6 +388,18 @@ final class HyMtTranslator {
         }
         String raw = obj.optString("text", "");
         return cleanHyMtOutput(raw);
+    }
+
+    static String formatPrompt(String filename, String userPrompt) {
+        String lower = filename.toLowerCase(Locale.ROOT);
+        if (lower.contains("qwen") || lower.contains("sakura")) {
+            String system = lower.contains("sakura")
+                ? "你是轻小说翻译家，将日文翻译成简体中文，只输出译文。"
+                : "你是游戏翻译助手，只输出简体中文译文。";
+            return "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n"
+                + userPrompt + "<|im_end|>\n<|im_start|>assistant\n";
+        }
+        return "<｜hy_begin▁of▁sentence｜><｜hy_User｜>" + userPrompt + "<｜hy_Assistant｜>";
     }
 
     /** Official Tencent Hy-MT3 terminology + translation prompt format. */

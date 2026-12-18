@@ -53,6 +53,12 @@ final class LocalLlmTranslator {
         refreshStatus("");
     }
 
+    static boolean usesLegacyFile(File root) {
+        File dir = new File(root, "litert-models");
+        return new File(dir, MODEL_FILENAME).length() < MIN_15B_BYTES
+            && new File(dir, LEGACY_MODEL_FILENAME).length() > MIN_ANY_MODEL_BYTES;
+    }
+
     File activeModelFile(String customPath) {
         if (customPath != null && !customPath.trim().isEmpty()) {
             File f = new File(customPath.trim());
@@ -127,7 +133,6 @@ final class LocalLlmTranslator {
                             if (!tmp.renameTo(defaultModelFile)) {
                                 throw new IllegalStateException("模型文件落盘失败");
                             }
-                            if (legacyModelFile.isFile()) legacyModelFile.delete();
                             ok = true;
                             break;
                         }
@@ -241,7 +246,6 @@ final class LocalLlmTranslator {
         if (downloading.get()) return;
         close();
         if (defaultModelFile.isFile()) defaultModelFile.delete();
-        if (legacyModelFile.isFile()) legacyModelFile.delete();
         File part = new File(modelDir, MODEL_FILENAME + ".part");
         if (part.isFile()) part.delete();
         refreshStatus(customPath);

@@ -748,8 +748,10 @@ public final class ScreenTrService extends Service {
             hideOrbMenu();
             toggleOrbMenu();
         });
-        engineChoice(TrSettings.ENGINE_HYMT, hyMt.ready(settings.customGgufPath()), "未下载");
-        engineChoice(TrSettings.ENGINE_QWEN, localLlm.ready(settings.customModelPath()), "未下载");
+        for (ModelPreset preset : ModelPreset.MODEL_PRESETS) {
+            engineChoice(preset.id, preset.ready(hyMt, localLlm), "未下载");
+        }
+        for (String key : settings.legacyEngines()) engineChoice(key, true, "");
         engineChoice(TrSettings.ENGINE_CUSTOM, new File(settings.customImportedPath()).isFile(), "未导入");
         engineChoice(TrSettings.ENGINE_ONLINE, true, "");
     }
@@ -940,9 +942,11 @@ public final class ScreenTrService extends Service {
         }
     }
 
-    private static String engineShortName(String engine) {
+    static String engineShortName(String engine) {
+        ModelPreset preset = ModelPreset.find(engine);
+        if (preset != null) return preset.shortName;
         if (TrSettings.ENGINE_HYMT.equals(engine)) return "Hy-MT3";
-        if (TrSettings.ENGINE_QWEN.equals(engine)) return "Qwen 1.5B";
+        if (TrSettings.ENGINE_QWEN.equals(engine)) return "Qwen（旧版）";
         if (TrSettings.ENGINE_CUSTOM.equals(engine)) return "自定义模型";
         return "在线云端";
     }
@@ -1216,7 +1220,20 @@ public final class ScreenTrService extends Service {
             boolean keepNames = settings.preserveProperNouns();
             Throwable failure = null;
             try {
-                if (!local) {
+                ModelPreset preset = ModelPreset.find(engine);
+                if (preset != null) {
+                    if (!preset.ready(hyMt, localLlm)) {
+                        throw new IllegalStateException("请先下载 " + preset.shortName);
+                    }
+                    if (preset.isGguf) {
+                        localLlm.close();
+                        String path = hyMt.presetFile(preset.filename).getAbsolutePath();
+                        translated = hyMt.translate(english, path, glossary, keepNames, run);
+                    } else {
+                        hyMt.close();
+                        translated = localLlm.translate(english, "", glossary, keepNames, run);
+                    }
+                } else if (!local) {
                     translated = online.translate(english, settings, glossary, run);
                 } else if (TrSettings.ENGINE_HYMT.equals(engine)) {
                     localLlm.close();

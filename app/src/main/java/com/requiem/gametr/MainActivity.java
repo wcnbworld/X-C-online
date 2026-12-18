@@ -1,5 +1,7 @@
 package com.requiem.gametr;
 
+import static com.requiem.gametr.ModelPreset.MODEL_PRESETS;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.AppOpsManager;
@@ -93,8 +95,7 @@ public final class MainActivity extends Activity {
     private TextView quickThemePill;
 
     private final Map<String, LinearLayout> engineCards = new LinkedHashMap<>();
-    private TextView qwenCardStat;
-    private TextView hymtCardStat;
+    private Button activatePreset;
     private TextView customCardStat;
     private TextView onlineCardStat;
 
@@ -132,103 +133,6 @@ public final class MainActivity extends Activity {
     private Button presetDelBtn;
     private boolean presetUpdating = false;
 
-    private static final class ModelPreset {
-        final String id;
-        final String label;
-        final String tag;
-        final String desc;
-        final String filename;
-        final long minBytes;
-        final boolean isGguf;
-        final String[] urls;
-        final String dlLabel;
-
-        ModelPreset(String id, String label, String tag, String desc,
-                    String filename, long minBytes, boolean isGguf, String[] urls, String dlLabel) {
-            this.id = id;
-            this.label = label;
-            this.tag = tag;
-            this.desc = desc;
-            this.filename = filename;
-            this.minBytes = minBytes;
-            this.isGguf = isGguf;
-            this.urls = urls;
-            this.dlLabel = dlLabel;
-        }
-    }
-
-    private static final ModelPreset[] MODEL_PRESETS = new ModelPreset[] {
-        new ModelPreset(
-            "hymt3-1.25bit",
-            "Hy-MT3-1.8B-1.25bit（440 MB · 推荐）",
-            "GGUF · NEON",
-            "腾讯混元超轻量专用翻译模型，STQ1_0 ARM NEON 加速，中英互译极速低内存。",
-            "Hy-MT3-1.8B-1.25bit.gguf",
-            200_000_000L,
-            true,
-            new String[] {
-                "https://hf-mirror.com/AngelSlim/Hy-MT3-1.8B-1.25bit-GGUF/resolve/main/Hy-MT3-1.8B-1.25bit.gguf",
-                "https://huggingface.co/AngelSlim/Hy-MT3-1.8B-1.25bit-GGUF/resolve/main/Hy-MT3-1.8B-1.25bit.gguf"
-            },
-            "下载 440M"
-        ),
-        new ModelPreset(
-            "qwen2.5-1.5b-task",
-            "Qwen2.5-1.5B-Instruct（1.5 GB · 精翻）",
-            "Q8 .task · GPU/CPU",
-            "MediaPipe 离线精翻模型，自动优先尝试 GPU 加速并支持 CPU 回退。",
-            "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
-            1_000_000_000L,
-            false,
-            new String[] {
-                "https://hf-mirror.com/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
-            },
-            "下载 1.5G"
-        ),
-        new ModelPreset(
-            "qwen2.5-1.5b-gguf",
-            "Qwen2.5-1.5B-Instruct Q4_K_M（986 MB）",
-            "GGUF · 通用",
-            "Qwen2.5 通用指令模型 GGUF 版，兼容 llama.cpp 4 核性能加速。",
-            "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
-            500_000_000L,
-            true,
-            new String[] {
-                "https://hf-mirror.com/DhruvalLabs/Qwen2.5-1.5B-Instruct-GGUF/resolve/f91fd1125aa091f0f73bb98a98158bb35eaf601b/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
-                "https://huggingface.co/DhruvalLabs/Qwen2.5-1.5B-Instruct-GGUF/resolve/f91fd1125aa091f0f73bb98a98158bb35eaf601b/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-            },
-            "下载 986M"
-        ),
-        new ModelPreset(
-            "hy-mt15-1.8b-gguf",
-            "HY-MT1.5-1.8B Q4_K_M（1.13 GB）",
-            "GGUF · 多语",
-            "腾讯混元 MT1.5 量化版，兼顾长句通顺度与多语种游戏对白。",
-            "HY-MT1.5-1.8B-Q4_K_M.gguf",
-            600_000_000L,
-            true,
-            new String[] {
-                "https://hf-mirror.com/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q4_K_M.gguf",
-                "https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q4_K_M.gguf"
-            },
-            "下载 1.1G"
-        ),
-        new ModelPreset(
-            "sakura-1.5b-gguf",
-            "Sakura-1.5B-Qwen2.5（日语 Galgame）",
-            "GGUF · 日→中",
-            "专为轻小说与日系游戏/Galgame 优化的日译中模型；若镜像未命中可直接导入本地 .gguf。",
-            "sakura-1.5b-qwen2.5-v1.0-iq4xs.gguf",
-            500_000_000L,
-            true,
-            new String[] {
-                "https://hf-mirror.com/SakuraLLM/Sakura-1.5B-Qwen2.5-v1.0-GGUF/resolve/main/sakura-1.5b-qwen2.5-v1.0-iq4xs.gguf",
-                "https://hf-mirror.com/SakuraLLM/Sakura-1.5B-Qwen2.5-v1.0-GGUF/resolve/main/sakura-1.5b-qwen2.5-v1.0-q4km.gguf",
-                "https://huggingface.co/SakuraLLM/Sakura-1.5B-Qwen2.5-v1.0-GGUF/resolve/main/sakura-1.5b-qwen2.5-v1.0-iq4xs.gguf"
-            },
-            "下载 Sakura"
-        )
-    };
     private ApiProfile editingProfile;
     private final Map<String, TextView> apiButtons = new LinkedHashMap<>();
     private EditText endpointInput;
@@ -512,7 +416,7 @@ public final class MainActivity extends Activity {
         qtLp.rightMargin = dp(6);
         titleRow.addView(quickThemePill, qtLp);
 
-        TextView verChip = makePill("v0.5.8", pal.accentBg, pal.accent, pal.accentBorder);
+        TextView verChip = makePill("v0.5.9", pal.accentBg, pal.accent, pal.accentBorder);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -552,22 +456,26 @@ public final class MainActivity extends Activity {
         addWeighted(badgeRow, badgeHealth, 1f, 0);
         hero.addView(badgeRow, brLp);
 
-        // 2. 2x2 Visual Engine Selector Card
-        LinearLayout engCard = makeCard(col, "翻译引擎", null);
-        LinearLayout engRow1 = makeRow();
-        LinearLayout qwenBox = buildEngineTile(
-            TrSettings.ENGINE_QWEN, "Qwen2.5-1.5B", "推荐", pal.accentBg, pal.accent,
-            "离线精翻 · 懂语境", true
-        );
-        qwenCardStat = (TextView) qwenBox.getTag();
-        LinearLayout hymtBox = buildEngineTile(
-            TrSettings.ENGINE_HYMT, "Hy-MT3", "1.25bit", pal.indigoBg, pal.indigoText,
-            "专精翻译 · 省内存", true
-        );
-        hymtCardStat = (TextView) hymtBox.getTag();
-        addWeighted(engRow1, qwenBox, 1f, dp(8));
-        addWeighted(engRow1, hymtBox, 1f, 0);
-        engCard.addView(engRow1);
+        LinearLayout engCard = makeCard(col, "翻译引擎", "点击未下载模型前往模型库");
+        for (ModelPreset preset : MODEL_PRESETS) {
+            TextView row = new TextView(this);
+            row.setTextSize(13f);
+            row.setPadding(dp(12), dp(12), dp(12), dp(12));
+            LinearLayout tile = new LinearLayout(this);
+            tile.addView(row, matchWrap());
+            tile.setTag(row);
+            tile.setOnClickListener(v -> selectPreset(preset));
+            engineCards.put(preset.id, tile);
+            LinearLayout.LayoutParams lp = matchWrap();
+            lp.bottomMargin = dp(5);
+            engCard.addView(tile, lp);
+        }
+
+        for (String key : settings.legacyEngines()) {
+            LinearLayout tile = buildEngineTile(key, ScreenTrService.engineShortName(key), "本地",
+                pal.neutralBg, pal.neutralText, "旧版模型", true);
+            engCard.addView(tile, matchWrap());
+        }
 
         LinearLayout engRow2 = makeRow();
         LinearLayout.LayoutParams er2Lp = matchWrap();
@@ -1037,7 +945,7 @@ public final class MainActivity extends Activity {
             ModelPreset mp = selectedPreset();
             if (mp.isGguf) {
                 File f = hyMt.presetFile(mp.filename);
-                String targetPath = f.isFile() ? f.getAbsolutePath() : settings.customGgufPath();
+                String targetPath = f.getAbsolutePath();
                 Toast.makeText(this, "正在测试 " + mp.label + "…", Toast.LENGTH_SHORT).show();
                 hyMt.runSelfTest(targetPath, msg -> main.post(() -> {
                     ScreenTrService.liveStatus = msg;
@@ -1046,7 +954,7 @@ public final class MainActivity extends Activity {
                 }));
             } else {
                 Toast.makeText(this, "正在测试 Qwen2.5 (.task)…", Toast.LENGTH_SHORT).show();
-                localLlm.runSelfTest(settings.customModelPath(), msg -> main.post(() -> {
+                localLlm.runSelfTest("", msg -> main.post(() -> {
                     ScreenTrService.liveStatus = msg;
                     updateUiState();
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
@@ -1059,7 +967,6 @@ public final class MainActivity extends Activity {
             if (mp.isGguf) {
                 hyMt.removePresetFile(mp.filename, () -> main.post(this::updateUiState));
             } else {
-                settings.setCustomModelPath("");
                 localLlm.remove("", () -> main.post(this::updateUiState));
             }
             Toast.makeText(this, "已清理：" + mp.label, Toast.LENGTH_SHORT).show();
@@ -1068,6 +975,9 @@ public final class MainActivity extends Activity {
         addWeighted(pBtns, presetTestBtn, 0.85f, dp(6));
         addWeighted(pBtns, presetDelBtn, 0.5f, 0);
         detailBox.addView(pBtns);
+        activatePreset = makeTonalButton("使用此模型", pal.accentBg, pal.accent, pal.accentBorder);
+        activatePreset.setOnClickListener(v -> selectPreset(selectedPreset()));
+        detailBox.addView(activatePreset, matchWrap());
         libCard.addView(detailBox, matchWrap());
 
         Button impAnyBtn = makeTonalButton("从手机本地文件导入 (.gguf / .task)", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
@@ -1198,11 +1108,29 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void selectPreset(ModelPreset preset) {
+        settings.setSelectedPresetId(preset.id);
+        presetSpinner.setSelection(java.util.Arrays.asList(MODEL_PRESETS).indexOf(preset));
+        if (!preset.ready(hyMt, localLlm)) {
+            selectTab(TAB_MODELS);
+            updatePresetCard();
+            Toast.makeText(this, "请先下载 " + preset.shortName, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        settings.setEngine(preset.id);
+        notifyServiceSettingsChanged();
+        updateUiState();
+        Toast.makeText(this, "已切换至 " + preset.shortName, Toast.LENGTH_SHORT).show();
+    }
+
     private void showEnginePicker() {
-        String[] keys = {TrSettings.ENGINE_QWEN, TrSettings.ENGINE_HYMT,
-            TrSettings.ENGINE_CUSTOM, TrSettings.ENGINE_ONLINE};
-        String[] labels = {"Qwen2.5", "Hy-MT3", "自定义模型",
-            settings.hasOnlineConfig() ? "在线云端 · API" : "在线云端 · 免费通道"};
+        String[] keys = engineCards.keySet().toArray(new String[0]);
+        String[] labels = new String[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            ModelPreset preset = ModelPreset.find(keys[i]);
+            labels[i] = preset == null ? ScreenTrService.engineShortName(keys[i])
+                : preset.label + (preset.ready(hyMt, localLlm) ? "" : " · 未下载");
+        }
         int current = java.util.Arrays.asList(keys).indexOf(settings.engine());
         new AlertDialog.Builder(this, isLight ? android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
                 : android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -1768,14 +1696,13 @@ public final class MainActivity extends Activity {
             ScreenTrService.running ? 0xFFDC2626 : 0xFF2563EB, Color.TRANSPARENT, 12));
 
         String eng = settings.engine();
-        badgeEngine.setText(TrSettings.ENGINE_HYMT.equals(eng) ? "引擎: Hy-MT3"
-            : (TrSettings.ENGINE_QWEN.equals(eng) ? "引擎: Qwen"
-            : (TrSettings.ENGINE_CUSTOM.equals(eng) ? "引擎: 自定义" : "引擎: 在线")));
-
-        // Highlight active 2x2 engine tile
+        badgeEngine.setText(ScreenTrService.engineShortName(eng));
         for (Map.Entry<String, LinearLayout> e : engineCards.entrySet()) {
             boolean active = e.getKey().equals(eng);
             e.getValue().setSelected(active);
+            if (TrSettings.ENGINE_HYMT.equals(e.getKey()) || TrSettings.ENGINE_QWEN.equals(e.getKey())) {
+                ((TextView) e.getValue().getTag()).setText(active ? "✓ 使用中" : "已就绪");
+            }
             if (active) {
                 GradientDrawable gd = new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
@@ -1824,15 +1751,15 @@ public final class MainActivity extends Activity {
         }
 
         hyMt.refreshStatus(settings.customGgufPath());
-        boolean hymtOk = hyMt.ready(settings.customGgufPath());
-        hymtCardStat.setText(hymtOk ? "● 已就绪 (440 MB)" : "○ 未下载（点模型页）");
-        hymtCardStat.setTextColor(hymtOk ? pal.emeraldText : pal.textMuted);
-
-        localLlm.refreshStatus(settings.customModelPath());
-        boolean qwenOk = localLlm.ready(settings.customModelPath());
-        qwenCardStat.setText(qwenOk ? "● 已就绪 (1.5B/0.5B)" : "○ 未下载（支持续传）");
-        qwenCardStat.setTextColor(qwenOk ? pal.emeraldText : pal.textMuted);
-
+        localLlm.refreshStatus("");
+        for (ModelPreset preset : MODEL_PRESETS) {
+            TextView row = (TextView) engineCards.get(preset.id).getTag();
+            boolean ready = preset.ready(hyMt, localLlm);
+            boolean active = preset.id.equals(eng);
+            row.setText((active ? "✓ " : "") + preset.shortName + "  ·  "
+                + (ready ? (active ? "使用中" : "已就绪") : preset.dlLabel));
+            row.setTextColor(active ? pal.accent : pal.textPrimary);
+        }
         String cp = settings.customImportedPath();
         File cf = cp.isEmpty() ? null : new File(cp);
         boolean customOk = cf != null && cf.isFile() && cf.length() > 0L;
@@ -1849,8 +1776,10 @@ public final class MainActivity extends Activity {
             : "● 免 Key 免费通道");
         onlineCardStat.setTextColor(pal.accent);
 
-        TextView selectedStatus = (TextView) engineCards.get(eng).getTag();
-        selectedStatus.setText("✓ 已选 · " + selectedStatus.getText().toString().replaceFirst("^[●○] ", ""));
+        if (TrSettings.ENGINE_CUSTOM.equals(eng) || TrSettings.ENGINE_ONLINE.equals(eng)) {
+            TextView selectedStatus = (TextView) engineCards.get(eng).getTag();
+            selectedStatus.setText("✓ 已选 · " + selectedStatus.getText().toString().replaceFirst("^[●○] ", ""));
+        }
         updateSubtitlePreview();
         updatePresetCard();
     }
@@ -1864,8 +1793,14 @@ public final class MainActivity extends Activity {
     }
 
     private void updatePresetCard() {
-        if (presetStatusText == null || presetDlBtn == null) return;
+        if (presetStatusText == null || presetDlBtn == null || activatePreset == null) return;
         ModelPreset mp = selectedPreset();
+        boolean ready = mp.ready(hyMt, localLlm);
+        boolean active = mp.id.equals(settings.engine());
+        activatePreset.setVisibility(ready ? View.VISIBLE : View.GONE);
+        activatePreset.setEnabled(!active);
+        activatePreset.setText(active ? "当前使用中" : "使用此模型");
+        if (presetTestBtn != null) presetTestBtn.setEnabled(ready);
         presetTagText.setText(mp.tag);
         presetDescText.setText(mp.desc);
         if (mp.isGguf) {
@@ -1907,7 +1842,7 @@ public final class MainActivity extends Activity {
                 presetDlBtn.setEnabled(false);
                 presetDlBtn.setBackground(makeRoundedDrawable(pal.surfaceBg, pal.surfaceBorder, 12));
                 presetDlBtn.setTextColor(pal.textMuted);
-            } else if (localLlm.ready(settings.customModelPath())) {
+            } else if (localLlm.hasDefault15B()) {
                 presetStatusText.setText("● " + localLlm.status());
                 presetStatusText.setTextColor(pal.emeraldText);
                 presetDlBtn.setText("已就绪");
@@ -1949,9 +1884,7 @@ public final class MainActivity extends Activity {
 
         previewHandle.setVisibility(settings.subtitleLocked() ? View.GONE : View.VISIBLE);
         String eng = settings.engine();
-        String engName = TrSettings.ENGINE_HYMT.equals(eng) ? "Hy-MT3"
-            : (TrSettings.ENGINE_QWEN.equals(eng) ? "Qwen 1.5B"
-            : (TrSettings.ENGINE_CUSTOM.equals(eng) ? "自定义模型" : "在线云端"));
+        String engName = ScreenTrService.engineShortName(eng);
         previewHandle.setText("━━ " + engName + " · 预览");
         previewHandle.setTextColor(lightSub ? 0xFF475569 : 0x99CBD5E1);
 

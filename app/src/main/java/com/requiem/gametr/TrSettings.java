@@ -32,17 +32,30 @@ final class TrSettings {
 
     private static final String PREFS = "xc_gametr_settings";
     private final SharedPreferences prefs;
+    private final java.io.File modelRoot;
 
     TrSettings(Context context) {
+        modelRoot = context.getNoBackupFilesDir();
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
     String engine() {
         String v = prefs.getString("engine", ENGINE_QWEN);
-        if (ENGINE_HYMT.equals(v) || ENGINE_QWEN.equals(v) || ENGINE_CUSTOM.equals(v) || ENGINE_ONLINE.equals(v)) {
-            return v;
+        if (ModelPreset.find(v) != null || ENGINE_CUSTOM.equals(v) || ENGINE_ONLINE.equals(v)) return v;
+        if (ENGINE_HYMT.equals(v)) {
+            return customGgufPath().isEmpty() ? "hymt3-1.25bit" : ENGINE_HYMT;
         }
-        return ENGINE_QWEN;
+        if (!customModelPath().isEmpty() || LocalLlmTranslator.usesLegacyFile(modelRoot)) return ENGINE_QWEN;
+        return "qwen2.5-1.5b-task";
+    }
+
+    java.util.List<String> legacyEngines() {
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        if (new java.io.File(customModelPath()).isFile() || LocalLlmTranslator.usesLegacyFile(modelRoot)) {
+            keys.add(ENGINE_QWEN);
+        }
+        if (new java.io.File(customGgufPath()).isFile()) keys.add(ENGINE_HYMT);
+        return keys;
     }
 
     void setEngine(String v) { prefs.edit().putString("engine", v).apply(); }
