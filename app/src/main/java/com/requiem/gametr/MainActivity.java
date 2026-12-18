@@ -23,17 +23,17 @@ import android.os.Process;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
@@ -44,16 +44,21 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 
-/** Modern dashboard control panel for standalone X-C GameTR app (v0.3.0). */
+/** Redesigned 3-tab dual-theme (Light/Dark/System) dashboard for X-C GameTR (v0.5.0). */
 public final class MainActivity extends Activity {
     private static final int REQ_MEDIA_PROJECTION = 101;
     private static final int REQ_OVERLAY = 102;
     private static final int REQ_IMPORT_MODEL = 103;
     private static final int REQ_IMPORT_GGUF = 105;
+
+    private static final int TAB_HOME = 0;
+    private static final int TAB_STYLE = 1;
+    private static final int TAB_MODELS = 2;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private TrSettings settings;
@@ -61,20 +66,45 @@ public final class MainActivity extends Activity {
     private HyMtTranslator hyMt;
     private LocalLlmTranslator localLlm;
 
+    private ThemePalette pal;
+    private boolean isLight;
+    private int currentTab = TAB_HOME;
+
+    private LinearLayout tabHome;
+    private LinearLayout tabStyle;
+    private LinearLayout tabModels;
+    private ScrollView contentScroll;
+    private final LinearLayout[] navTabs = new LinearLayout[3];
+    private final TextView[] navIcons = new TextView[3];
+    private final TextView[] navLabels = new TextView[3];
+
+    private View liveDot;
     private Button toggleBtn;
     private TextView statusText;
     private TextView badgeEngine;
     private TextView badgeWhitelist;
     private TextView badgeHealth;
+    private TextView quickThemePill;
+
+    private final Map<String, LinearLayout> engineCards = new LinkedHashMap<>();
+    private TextView qwenCardStat;
+    private TextView hymtCardStat;
+    private TextView mlkitCardStat;
+    private TextView onlineCardStat;
+
     private TextView hotZoneInfoText;
     private TextView whitelistSummaryText;
     private TextView permStatusText;
+
+    private final Map<String, TextView> appThemeBtns = new LinkedHashMap<>();
+    private final Map<String, TextView> subThemeBtns = new LinkedHashMap<>();
+    private final Map<String, TextView> posBtns = new LinkedHashMap<>();
     private TextView yPosLabel;
     private TextView heightLabel;
     private TextView fontSizeLabel;
     private TextView alphaLabel;
-    private RadioButton rbPosCustom;
-    private CheckBox lockSubCheck;
+    private Switch lockSubSwitch;
+
     private TextView hymtStatusText;
     private TextView qwenStatusText;
     private TextView mlkitStatusText;
@@ -90,18 +120,131 @@ public final class MainActivity extends Activity {
         }
     };
 
+    private static final class ThemePalette {
+        final int pageBg;
+        final int navBg;
+        final int navBorder;
+        final int heroStart;
+        final int heroEnd;
+        final int heroBorder;
+        final int cardBg;
+        final int cardBorder;
+        final int surfaceBg;
+        final int surfaceBorder;
+        final int inputBg;
+        final int textPrimary;
+        final int textSecondary;
+        final int textMuted;
+        final int accent;
+        final int accentBg;
+        final int accentBorder;
+        final int emeraldBg;
+        final int emeraldText;
+        final int emeraldBorder;
+        final int indigoBg;
+        final int indigoText;
+        final int amberBg;
+        final int amberText;
+        final int neutralBg;
+        final int neutralText;
+        final int dangerBg;
+        final int dangerText;
+        final int dangerBorder;
+        final int engineActiveStart;
+        final int engineActiveEnd;
+        final int engineActiveBorder;
+        final int divider;
+
+        ThemePalette(
+            int pageBg, int navBg, int navBorder,
+            int heroStart, int heroEnd, int heroBorder,
+            int cardBg, int cardBorder, int surfaceBg, int surfaceBorder, int inputBg,
+            int textPrimary, int textSecondary, int textMuted,
+            int accent, int accentBg, int accentBorder,
+            int emeraldBg, int emeraldText, int emeraldBorder,
+            int indigoBg, int indigoText, int amberBg, int amberText,
+            int neutralBg, int neutralText, int dangerBg, int dangerText, int dangerBorder,
+            int engineActiveStart, int engineActiveEnd, int engineActiveBorder, int divider
+        ) {
+            this.pageBg = pageBg;
+            this.navBg = navBg;
+            this.navBorder = navBorder;
+            this.heroStart = heroStart;
+            this.heroEnd = heroEnd;
+            this.heroBorder = heroBorder;
+            this.cardBg = cardBg;
+            this.cardBorder = cardBorder;
+            this.surfaceBg = surfaceBg;
+            this.surfaceBorder = surfaceBorder;
+            this.inputBg = inputBg;
+            this.textPrimary = textPrimary;
+            this.textSecondary = textSecondary;
+            this.textMuted = textMuted;
+            this.accent = accent;
+            this.accentBg = accentBg;
+            this.accentBorder = accentBorder;
+            this.emeraldBg = emeraldBg;
+            this.emeraldText = emeraldText;
+            this.emeraldBorder = emeraldBorder;
+            this.indigoBg = indigoBg;
+            this.indigoText = indigoText;
+            this.amberBg = amberBg;
+            this.amberText = amberText;
+            this.neutralBg = neutralBg;
+            this.neutralText = neutralText;
+            this.dangerBg = dangerBg;
+            this.dangerText = dangerText;
+            this.dangerBorder = dangerBorder;
+            this.engineActiveStart = engineActiveStart;
+            this.engineActiveEnd = engineActiveEnd;
+            this.engineActiveBorder = engineActiveBorder;
+            this.divider = divider;
+        }
+
+        static ThemePalette dark() {
+            return new ThemePalette(
+                0xFF090D16, 0xFF0D1323, 0xFF1E293B,
+                0xFF162544, 0xFF0D1424, 0xFF28416B,
+                0xFF111827, 0xFF202D44, 0xFF0F172A, 0xFF2A3954, 0xFF070C17,
+                0xFFF1F5F9, 0xFFCBD5E1, 0xFF94A3B8,
+                0xFF38BDF8, 0xFF122C4A, 0xFF38BDF8,
+                0xFF064E3B, 0xFF6EE7B7, 0xFF10B981,
+                0xFF1E1B4B, 0xFFA5B4FC, 0xFF451A03, 0xFFFCD34D,
+                0xFF1E293B, 0xFFCBD5E1, 0xFF4C0519, 0xFFFDA4AF, 0xFF9F1239,
+                0xFF172E54, 0xFF0F213B, 0xFF38BDF8, 0xFF1E293B
+            );
+        }
+
+        static ThemePalette light() {
+            return new ThemePalette(
+                0xFFF1F5F9, 0xFFFFFFFF, 0xFFCBD5E1,
+                0xFFFFFFFF, 0xFFE0F2FE, 0xFF7DD3FC,
+                0xFFFFFFFF, 0xFFE2E8F0, 0xFFF8FAFC, 0xFFCBD5E1, 0xFFFFFFFF,
+                0xFF0F172A, 0xFF475569, 0xFF64748B,
+                0xFF0284C7, 0xFFE0F2FE, 0xFF0284C7,
+                0xFFECFDF5, 0xFF047857, 0xFF6EE7B7,
+                0xFFEEF2FF, 0xFF4338CA, 0xFFFEF3C7, 0xFFB45309,
+                0xFFE2E8F0, 0xFF334155, 0xFFFFF1F2, 0xFFBE123C, 0xFFFDA4AF,
+                0xFFE0F2FE, 0xFFF0F9FF, 0xFF0284C7, 0xFFE2E8F0
+            );
+        }
+    }
+
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         settings = new TrSettings(this);
         mlKit = new MlKitTranslator();
         hyMt = new HyMtTranslator(this);
         localLlm = new LocalLlmTranslator(this);
-        setContentView(buildUi());
-        updateUiState();
+        rebuildUi();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        boolean lightNow = settings.isAppLight(this);
+        if (pal == null || lightNow != isLight) {
+            rebuildUi();
+        }
         main.removeCallbacks(refreshLoop);
         main.post(refreshLoop);
     }
@@ -119,62 +262,136 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    private View buildUi() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(0xFF090D16);
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(34, 44, 34, 72);
-        scroll.addView(root);
+    private float dpf(float value) {
+        return value * getResources().getDisplayMetrics().density;
+    }
 
-        // Top Dashboard Hero Card
+    private void rebuildUi() {
+        saveInputs();
+        isLight = settings.isAppLight(this);
+        pal = isLight ? ThemePalette.light() : ThemePalette.dark();
+        applySystemBars();
+        engineCards.clear();
+        appThemeBtns.clear();
+        subThemeBtns.clear();
+        posBtns.clear();
+        setContentView(buildRootLayout());
+        selectTab(currentTab);
+        updateUiState();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBars() {
+        Window w = getWindow();
+        if (w == null) return;
+        w.setStatusBarColor(pal.pageBg);
+        w.setNavigationBarColor(pal.navBg);
+        View decor = w.getDecorView();
+        if (decor != null) {
+            int flags = decor.getSystemUiVisibility();
+            if (isLight) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 27) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            } else {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 27) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
+    private View buildRootLayout() {
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(pal.pageBg);
+
+        contentScroll = new ScrollView(this);
+        contentScroll.setBackgroundColor(pal.pageBg);
+        contentScroll.setVerticalScrollBarEnabled(false);
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(16), dp(14), dp(16), dp(22));
+        contentScroll.addView(container);
+
+        tabHome = buildHomeTab();
+        tabStyle = buildStyleTab();
+        tabModels = buildModelsTab();
+
+        container.addView(tabHome, matchWrap());
+        container.addView(tabStyle, matchWrap());
+        container.addView(tabModels, matchWrap());
+
+        outer.addView(contentScroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        outer.addView(buildBottomNav(), matchWrap());
+        return outer;
+    }
+
+    private LinearLayout buildHomeTab() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        // 1. Compact Hero Card
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setPadding(30, 28, 30, 28);
+        hero.setPadding(dp(16), dp(14), dp(16), dp(16));
         GradientDrawable heroBg = new GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
-            new int[] { 0xFF14213D, 0xFF0F172A }
+            new int[] { pal.heroStart, pal.heroEnd }
         );
-        heroBg.setCornerRadius(28f);
-        heroBg.setStroke(2, 0xFF28416B);
+        heroBg.setCornerRadius(dpf(18));
+        heroBg.setStroke(dp(1), pal.heroBorder);
         hero.setBackground(heroBg);
-        root.addView(hero, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        col.addView(hero, matchWrap());
 
         LinearLayout titleRow = makeRow();
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        liveDot = new View(this);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(0xFF10B981);
+        liveDot.setBackground(dotBg);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
+        dotLp.rightMargin = dp(8);
+        titleRow.addView(liveDot, dotLp);
+
         TextView title = new TextView(this);
         title.setText("X-C GameTR");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(22f);
+        title.setTextColor(pal.textPrimary);
+        title.setTextSize(19f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView verChip = makePill("v0.4.1", 0xFF1E3A5F, 0xFF7DD3FC);
+        quickThemePill = makePill(isLight ? "亮色" : "深色", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
+        quickThemePill.setOnClickListener(v -> {
+            settings.setAppTheme(isLight ? TrSettings.THEME_DARK : TrSettings.THEME_LIGHT);
+            notifyServiceSettingsChanged();
+            rebuildUi();
+            Toast.makeText(this, isLight ? "已切换为亮色主题" : "已切换为深色主题", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams qtLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qtLp.rightMargin = dp(6);
+        titleRow.addView(quickThemePill, qtLp);
+
+        TextView verChip = makePill("v0.5.0", pal.accentBg, pal.accent, pal.accentBorder);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
         statusText = new TextView(this);
-        statusText.setTextColor(0xFFCBD5E1);
-        statusText.setTextSize(13f);
-        statusText.setPadding(0, 10, 0, 16);
+        statusText.setTextColor(pal.textSecondary);
+        statusText.setTextSize(12.5f);
+        statusText.setPadding(0, dp(8), 0, dp(12));
         hero.addView(statusText);
 
-        LinearLayout badgeRow = makeRow();
-        badgeEngine = makePill("引擎", 0xFF1E293B, 0xFFE2E8F0);
-        badgeWhitelist = makePill("白名单", 0xFF1E293B, 0xFFE2E8F0);
-        badgeHealth = makePill("权限", 0xFF1E293B, 0xFFE2E8F0);
-        addWeighted(badgeRow, badgeEngine, 1f);
-        addWeighted(badgeRow, badgeWhitelist, 1f);
-        addWeighted(badgeRow, badgeHealth, 1f);
-        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        brLp.bottomMargin = 18;
-        hero.addView(badgeRow, brLp);
-
-        toggleBtn = makeButton("开启悬浮翻译", 0xFF2563EB);
-        toggleBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        toggleBtn = makePrimaryButton("开启悬浮翻译", 0xFF2563EB);
         toggleBtn.setOnClickListener(v -> {
             saveInputs();
             if (ScreenTrService.running) {
@@ -186,151 +403,253 @@ public final class MainActivity extends Activity {
         });
         hero.addView(toggleBtn);
 
-        // 1. Engine & Acceleration Card
-        LinearLayout engineCard = makeCard(root, "翻译引擎与加速");
-        RadioGroup engineGroup = new RadioGroup(this);
-        RadioButton rbHymt = makeRadio("Hy-MT3-1.8B-1.25bit 专精翻译（约 440 MB · STQ1_0 NEON）");
-        RadioButton rbQwen = makeRadio("Qwen2.5-1.5B 离线精翻（推荐 · 约 1.5 GB，兼容旧 0.5B）");
-        RadioButton rbMlkit = makeRadio("ML Kit 极速离线（约 30 MB · 30–80 ms 刷菜单）");
-        RadioButton rbOnline = makeRadio("在线云端（省流仅文字 + 缓存防卡顿）");
-        engineGroup.addView(rbHymt);
-        engineGroup.addView(rbQwen);
-        engineGroup.addView(rbMlkit);
-        engineGroup.addView(rbOnline);
-        String curEngine = settings.engine();
-        if (TrSettings.ENGINE_HYMT.equals(curEngine)) rbHymt.setChecked(true);
-        else if (TrSettings.ENGINE_QWEN.equals(curEngine)) rbQwen.setChecked(true);
-        else if (TrSettings.ENGINE_ONLINE.equals(curEngine)) rbOnline.setChecked(true);
-        else rbMlkit.setChecked(true);
-        engineGroup.setOnCheckedChangeListener((g, id) -> {
-            if (id == rbHymt.getId()) settings.setEngine(TrSettings.ENGINE_HYMT);
-            else if (id == rbQwen.getId()) settings.setEngine(TrSettings.ENGINE_QWEN);
-            else if (id == rbOnline.getId()) settings.setEngine(TrSettings.ENGINE_ONLINE);
-            else settings.setEngine(TrSettings.ENGINE_MLKIT);
-            updateUiState();
+        LinearLayout badgeRow = makeRow();
+        LinearLayout.LayoutParams brLp = matchWrap();
+        brLp.topMargin = dp(10);
+        badgeEngine = makePill("引擎", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
+        badgeEngine.setOnClickListener(v -> selectTab(TAB_MODELS));
+        badgeWhitelist = makePill("白名单", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
+        badgeWhitelist.setOnClickListener(v -> openAppWhitelistDialog());
+        badgeHealth = makePill("权限", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
+        badgeHealth.setOnClickListener(v -> {
+            if (!hasUsageAccess()) openUsageAccessSettings();
+            else if (!isBatteryOptimizedIgnored()) requestIgnoreBatteryOptimization();
+            else Toast.makeText(this, "悬浮窗 · 应用识别 · 后台防杀 均已授权", Toast.LENGTH_SHORT).show();
         });
-        engineCard.addView(engineGroup);
+        addWeighted(badgeRow, badgeEngine, 1f, dp(6));
+        addWeighted(badgeRow, badgeWhitelist, 1f, dp(6));
+        addWeighted(badgeRow, badgeHealth, 1f, 0);
+        hero.addView(badgeRow, brLp);
 
-        CheckBox properNounCheck = makeCheck("自动保留句中人名/地名（句子中间首字母大写词不翻译）", settings.preserveProperNouns());
-        properNounCheck.setOnCheckedChangeListener((b, c) -> settings.setPreserveProperNouns(c));
-        engineCard.addView(properNounCheck);
+        // 2. 2x2 Visual Engine Selector Card
+        LinearLayout engCard = makeCard(col, "翻译引擎", "离线优先 · 乱码自动兜底");
+        LinearLayout engRow1 = makeRow();
+        LinearLayout qwenBox = buildEngineTile(
+            TrSettings.ENGINE_QWEN, "Qwen2.5-1.5B", "推荐", pal.accentBg, pal.accent,
+            "离线精翻 · 懂语境", true
+        );
+        qwenCardStat = (TextView) qwenBox.getTag();
+        LinearLayout hymtBox = buildEngineTile(
+            TrSettings.ENGINE_HYMT, "Hy-MT3", "1.25bit", pal.indigoBg, pal.indigoText,
+            "专精翻译 · 省内存", true
+        );
+        hymtCardStat = (TextView) hymtBox.getTag();
+        addWeighted(engRow1, qwenBox, 1f, dp(8));
+        addWeighted(engRow1, hymtBox, 1f, 0);
+        engCard.addView(engRow1);
 
-        CheckBox hotZoneCheck = makeCheck("自适应热点区 OCR：自动记住英文常出现范围并优先识别（无需手动框选）", settings.adaptiveHotZone());
-        hotZoneCheck.setOnCheckedChangeListener((b, c) -> {
-            settings.setAdaptiveHotZone(c);
-            notifyServiceSettingsChanged();
-        });
-        engineCard.addView(hotZoneCheck);
+        LinearLayout engRow2 = makeRow();
+        LinearLayout.LayoutParams er2Lp = matchWrap();
+        er2Lp.topMargin = dp(8);
+        LinearLayout mlkitBox = buildEngineTile(
+            TrSettings.ENGINE_MLKIT, "ML Kit 极速", "30 MB", pal.neutralBg, pal.neutralText,
+            "30–80 ms 刷菜单", true
+        );
+        mlkitCardStat = (TextView) mlkitBox.getTag();
+        LinearLayout onlineBox = buildEngineTile(
+            TrSettings.ENGINE_ONLINE, "在线云端", "省流", pal.amberBg, pal.amberText,
+            "自定义 API / 免 Key", false
+        );
+        onlineCardStat = (TextView) onlineBox.getTag();
+        addWeighted(engRow2, mlkitBox, 1f, dp(8));
+        addWeighted(engRow2, onlineBox, 1f, 0);
+        engCard.addView(engRow2, er2Lp);
+
+        // 3. Smart Recognition & Enhancement Card
+        LinearLayout recCard = makeCard(col, "识别与增强", null);
+        addSwitchRow(
+            recCard,
+            "自动保留句中人名与地名",
+            "句中首字母大写专有名词不直译",
+            settings.preserveProperNouns(),
+            checked -> settings.setPreserveProperNouns(checked)
+        );
+        addDivider(recCard);
+        addSwitchRow(
+            recCard,
+            "自适应热点区 OCR",
+            "未手动框选时自动记住文字常出范围",
+            settings.adaptiveHotZone(),
+            checked -> {
+                settings.setAdaptiveHotZone(checked);
+                notifyServiceSettingsChanged();
+            }
+        );
 
         LinearLayout hzRow = makeRow();
         hzRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hzLp = matchWrap();
+        hzLp.topMargin = dp(8);
         hotZoneInfoText = new TextView(this);
-        hotZoneInfoText.setTextColor(0xFF94A3B8);
+        hotZoneInfoText.setTextColor(pal.textMuted);
         hotZoneInfoText.setTextSize(12f);
         hzRow.addView(hotZoneInfoText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button resetHzBtn = makeSmallButton("清空热点记忆", 0xFF334155);
+        Button resetHzBtn = makeTonalButton("清空热点记忆", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
         resetHzBtn.setOnClickListener(v -> {
             settings.clearAllHotZones();
             updateUiState();
             Toast.makeText(this, "已清空热点区记忆，下次进入游戏将自动重新学习", Toast.LENGTH_SHORT).show();
         });
         hzRow.addView(resetHzBtn);
-        engineCard.addView(hzRow);
+        recCard.addView(hzRow, hzLp);
 
-        // 2. Target App Whitelist Card
-        LinearLayout appCard = makeCard(root, "目标应用白名单与防闪退");
+        // 4. Target Game Whitelist & Permissions Card
+        LinearLayout appCard = makeCard(col, "目标游戏白名单与防闪退", null);
         whitelistSummaryText = new TextView(this);
-        whitelistSummaryText.setTextColor(0xFFE2E8F0);
+        whitelistSummaryText.setTextColor(pal.textPrimary);
         whitelistSummaryText.setTextSize(13f);
-        whitelistSummaryText.setPadding(0, 0, 0, 8);
+        whitelistSummaryText.setPadding(0, 0, 0, dp(4));
         appCard.addView(whitelistSummaryText);
 
         permStatusText = new TextView(this);
-        permStatusText.setTextColor(0xFF94A3B8);
+        permStatusText.setTextColor(pal.textSecondary);
         permStatusText.setTextSize(12f);
-        permStatusText.setPadding(0, 0, 0, 14);
+        permStatusText.setPadding(0, 0, 0, dp(10));
         appCard.addView(permStatusText);
 
         LinearLayout appRow1 = makeRow();
-        Button pickAppsBtn = makeButton("选择目标应用", 0xFF0EA5E9);
+        Button pickAppsBtn = makePrimaryButton("选择目标应用", 0xFF0284C7);
         pickAppsBtn.setOnClickListener(v -> openAppWhitelistDialog());
-        Button clearAppsBtn = makeButton("全部应用生效", 0xFF334155);
+        Button clearAppsBtn = makeTonalButton("全部应用生效", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
         clearAppsBtn.setOnClickListener(v -> {
             settings.setWhitelistPackages(Collections.emptySet());
             notifyServiceSettingsChanged();
             updateUiState();
             Toast.makeText(this, "已切换为全部应用生效", Toast.LENGTH_SHORT).show();
         });
-        addWeighted(appRow1, pickAppsBtn, 1.3f);
-        addWeighted(appRow1, clearAppsBtn, 1.0f);
+        addWeighted(appRow1, pickAppsBtn, 1.25f, dp(8));
+        addWeighted(appRow1, clearAppsBtn, 1f, 0);
         appCard.addView(appRow1);
 
         LinearLayout appRow2 = makeRow();
-        LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        r2Lp.topMargin = 10;
-        Button usageBtn = makeButton("应用识别权限", 0xFF1E293B);
+        LinearLayout.LayoutParams ar2Lp = matchWrap();
+        ar2Lp.topMargin = dp(8);
+        Button usageBtn = makeTonalButton("应用识别权限", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
         usageBtn.setOnClickListener(v -> openUsageAccessSettings());
-        Button batteryBtn = makeButton("忽略电池优化", 0xFF1E293B);
+        Button batteryBtn = makeTonalButton("忽略电池优化", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
         batteryBtn.setOnClickListener(v -> requestIgnoreBatteryOptimization());
-        addWeighted(appRow2, usageBtn, 1.0f);
-        addWeighted(appRow2, batteryBtn, 1.0f);
-        appCard.addView(appRow2, r2Lp);
+        addWeighted(appRow2, usageBtn, 1f, dp(8));
+        addWeighted(appRow2, batteryBtn, 1f, 0);
+        appCard.addView(appRow2, ar2Lp);
 
-        // 3. Subtitle Window Style & Position Card
-        LinearLayout displayCard = makeCard(root, "字幕窗位置、高度与样式");
-        RadioGroup posGroup = new RadioGroup(this);
-        RadioButton pAuto = makeRadio("自动避让游戏文字区");
-        RadioButton pTop = makeRadio("固定顶部");
-        RadioButton pBottom = makeRadio("固定底部");
-        rbPosCustom = makeRadio("自定义位置（滑块或拖顶部把手）");
-        posGroup.addView(pAuto);
-        posGroup.addView(pTop);
-        posGroup.addView(pBottom);
-        posGroup.addView(rbPosCustom);
-        String curPos = settings.subtitlePosition();
-        if (TrSettings.POS_TOP.equals(curPos)) pTop.setChecked(true);
-        else if (TrSettings.POS_BOTTOM.equals(curPos)) pBottom.setChecked(true);
-        else if (TrSettings.POS_CUSTOM.equals(curPos)) rbPosCustom.setChecked(true);
-        else pAuto.setChecked(true);
-        posGroup.setOnCheckedChangeListener((g, id) -> {
-            if (id == pTop.getId()) settings.setSubtitlePosition(TrSettings.POS_TOP);
-            else if (id == pBottom.getId()) settings.setSubtitlePosition(TrSettings.POS_BOTTOM);
-            else if (id == rbPosCustom.getId()) settings.setSubtitlePosition(TrSettings.POS_CUSTOM);
-            else settings.setSubtitlePosition(TrSettings.POS_AUTO);
+        return col;
+    }
+
+    private LinearLayout buildStyleTab() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        // 1. App & Floating Subtitle Theme Card
+        LinearLayout themeCard = makeCard(col, "应用主题与悬浮窗外观", null);
+
+        TextView lblAppT = new TextView(this);
+        lblAppT.setText("主界面主题");
+        lblAppT.setTextColor(pal.textSecondary);
+        lblAppT.setTextSize(12.5f);
+        lblAppT.setPadding(0, 0, 0, dp(6));
+        themeCard.addView(lblAppT);
+
+        LinearLayout appTRow = makeRow();
+        addSegOption(appTRow, appThemeBtns, TrSettings.THEME_LIGHT, "亮色", dp(6), v -> {
+            settings.setAppTheme(TrSettings.THEME_LIGHT);
             notifyServiceSettingsChanged();
+            rebuildUi();
         });
-        displayCard.addView(posGroup);
+        addSegOption(appTRow, appThemeBtns, TrSettings.THEME_DARK, "深色", dp(6), v -> {
+            settings.setAppTheme(TrSettings.THEME_DARK);
+            notifyServiceSettingsChanged();
+            rebuildUi();
+        });
+        addSegOption(appTRow, appThemeBtns, TrSettings.THEME_SYSTEM, "跟随系统", 0, v -> {
+            settings.setAppTheme(TrSettings.THEME_SYSTEM);
+            notifyServiceSettingsChanged();
+            rebuildUi();
+        });
+        themeCard.addView(appTRow);
 
-        yPosLabel = makeSliderLabel(displayCard, "垂直位置：距顶部 " + settings.subtitleYPercent() + "%");
+        TextView lblSubT = new TextView(this);
+        lblSubT.setText("游戏内悬浮字幕风格");
+        lblSubT.setTextColor(pal.textSecondary);
+        lblSubT.setTextSize(12.5f);
+        lblSubT.setPadding(0, dp(12), 0, dp(6));
+        themeCard.addView(lblSubT);
+
+        LinearLayout subTRow = makeRow();
+        addSegOption(subTRow, subThemeBtns, TrSettings.SUB_THEME_FOLLOW, "跟随主题", dp(6), v -> {
+            settings.setSubtitleTheme(TrSettings.SUB_THEME_FOLLOW);
+            notifyServiceSettingsChanged();
+            updateUiState();
+            Toast.makeText(this, "悬浮字幕：跟随主题", Toast.LENGTH_SHORT).show();
+        });
+        addSegOption(subTRow, subThemeBtns, TrSettings.SUB_THEME_DARK, "深色磨砂", dp(6), v -> {
+            settings.setSubtitleTheme(TrSettings.SUB_THEME_DARK);
+            notifyServiceSettingsChanged();
+            updateUiState();
+            Toast.makeText(this, "悬浮字幕：深色磨砂", Toast.LENGTH_SHORT).show();
+        });
+        addSegOption(subTRow, subThemeBtns, TrSettings.SUB_THEME_LIGHT, "亮色卡片", 0, v -> {
+            settings.setSubtitleTheme(TrSettings.SUB_THEME_LIGHT);
+            notifyServiceSettingsChanged();
+            updateUiState();
+            Toast.makeText(this, "悬浮字幕：亮色卡片", Toast.LENGTH_SHORT).show();
+        });
+        themeCard.addView(subTRow);
+
+        // 2. Subtitle Position & Typography Card
+        LinearLayout subCard = makeCard(col, "字幕位置与排版", null);
+
+        LinearLayout posRow = makeRow();
+        addSegOption(posRow, posBtns, TrSettings.POS_AUTO, "自动避让", dp(5), v -> {
+            settings.setSubtitlePosition(TrSettings.POS_AUTO);
+            notifyServiceSettingsChanged();
+            updateUiState();
+        });
+        addSegOption(posRow, posBtns, TrSettings.POS_TOP, "顶部", dp(5), v -> {
+            settings.setSubtitlePosition(TrSettings.POS_TOP);
+            notifyServiceSettingsChanged();
+            updateUiState();
+        });
+        addSegOption(posRow, posBtns, TrSettings.POS_BOTTOM, "底部", dp(5), v -> {
+            settings.setSubtitlePosition(TrSettings.POS_BOTTOM);
+            notifyServiceSettingsChanged();
+            updateUiState();
+        });
+        addSegOption(posRow, posBtns, TrSettings.POS_CUSTOM, "自定义", 0, v -> {
+            settings.setSubtitlePosition(TrSettings.POS_CUSTOM);
+            notifyServiceSettingsChanged();
+            updateUiState();
+        });
+        subCard.addView(posRow);
+
+        yPosLabel = makeSliderLabel(subCard, "垂直位置（自定义模式）：距顶部 " + settings.subtitleYPercent() + "%");
         SeekBar ySeek = new SeekBar(this);
         ySeek.setMax(85);
         ySeek.setProgress(settings.subtitleYPercent() - 5);
         ySeek.setOnSeekBarChangeListener(simpleSeek(p -> {
             int pct = p + 5;
-            yPosLabel.setText("垂直位置：距顶部 " + pct + "%");
+            yPosLabel.setText("垂直位置（自定义模式）：距顶部 " + pct + "%");
             settings.setSubtitlePosition(TrSettings.POS_CUSTOM);
             settings.setSubtitleYPercent(pct);
-            if (rbPosCustom != null && !rbPosCustom.isChecked()) rbPosCustom.setChecked(true);
             notifyServiceSettingsChanged();
+            updateSegmentSelection(posBtns, TrSettings.POS_CUSTOM);
         }));
-        displayCard.addView(ySeek);
+        subCard.addView(ySeek);
 
-        heightLabel = makeSliderLabel(displayCard, "最大高度：" + settings.subtitleMaxHeightDp() + " dp（正文区可独立滚动）");
+        heightLabel = makeSliderLabel(subCard, "最大高度：" + settings.subtitleMaxHeightDp() + " dp（正文区可独立滚动）");
         SeekBar hSeek = new SeekBar(this);
         hSeek.setMax(280);
         hSeek.setProgress(settings.subtitleMaxHeightDp() - 80);
         hSeek.setOnSeekBarChangeListener(simpleSeek(p -> {
-            int dp = p + 80;
-            heightLabel.setText("最大高度：" + dp + " dp（正文区可独立滚动）");
-            settings.setSubtitleMaxHeightDp(dp);
+            int h = p + 80;
+            heightLabel.setText("最大高度：" + h + " dp（正文区可独立滚动）");
+            settings.setSubtitleMaxHeightDp(h);
             notifyServiceSettingsChanged();
         }));
-        displayCard.addView(hSeek);
+        subCard.addView(hSeek);
 
-        fontSizeLabel = makeSliderLabel(displayCard, "字幕字号：" + settings.subtitleTextSizeSp() + " sp");
+        fontSizeLabel = makeSliderLabel(subCard, "字幕字号：" + settings.subtitleTextSizeSp() + " sp");
         SeekBar fSeek = new SeekBar(this);
-        fSeek.setMax(13); // 11..24
+        fSeek.setMax(13);
         fSeek.setProgress(settings.subtitleTextSizeSp() - 11);
         fSeek.setOnSeekBarChangeListener(simpleSeek(p -> {
             int sp = p + 11;
@@ -338,11 +657,11 @@ public final class MainActivity extends Activity {
             settings.setSubtitleTextSizeSp(sp);
             notifyServiceSettingsChanged();
         }));
-        displayCard.addView(fSeek);
+        subCard.addView(fSeek);
 
-        alphaLabel = makeSliderLabel(displayCard, "背景不透明度：" + settings.subtitleBgAlphaPercent() + "%");
+        alphaLabel = makeSliderLabel(subCard, "背景不透明度：" + settings.subtitleBgAlphaPercent() + "%");
         SeekBar aSeek = new SeekBar(this);
-        aSeek.setMax(70); // 30..100
+        aSeek.setMax(70);
         aSeek.setProgress(settings.subtitleBgAlphaPercent() - 30);
         aSeek.setOnSeekBarChangeListener(simpleSeek(p -> {
             int pct = p + 30;
@@ -350,35 +669,70 @@ public final class MainActivity extends Activity {
             settings.setSubtitleBgAlphaPercent(pct);
             notifyServiceSettingsChanged();
         }));
-        displayCard.addView(aSeek);
+        subCard.addView(aSeek);
 
-        lockSubCheck = makeCheck("锁定字幕穿透防误触（游戏内点悬浮球可随时解锁）", settings.subtitleLocked());
-        lockSubCheck.setOnCheckedChangeListener((b, c) -> {
-            settings.setSubtitleLocked(c);
-            notifyServiceSettingsChanged();
+        addDivider(subCard);
+        addSwitchRow(
+            subCard,
+            "字幕下方同时显示识别原文",
+            "便于核对像素游戏 OCR 识别结果",
+            settings.showSource(),
+            checked -> settings.setShowSource(checked)
+        );
+        addDivider(subCard);
+        lockSubSwitch = addSwitchRow(
+            subCard,
+            "锁定字幕穿透防误触",
+            "隐藏顶部操作栏，点击穿透到游戏（点悬浮球解锁）",
+            settings.subtitleLocked(),
+            checked -> {
+                settings.setSubtitleLocked(checked);
+                notifyServiceSettingsChanged();
+            }
+        );
+
+        return col;
+    }
+
+    private LinearLayout buildModelsTab() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        // 1. Qwen2.5-1.5B Card
+        LinearLayout qwenCard = makeCard(col, "Qwen2.5-1.5B-Instruct", "Q8 .task");
+        qwenStatusText = new TextView(this);
+        qwenStatusText.setTextColor(pal.textSecondary);
+        qwenStatusText.setTextSize(12.5f);
+        qwenStatusText.setPadding(0, 0, 0, dp(10));
+        qwenCard.addView(qwenStatusText);
+
+        LinearLayout qwenBtns = makeRow();
+        Button dlQwen = makePrimaryButton("下载 / 续传 1.5B", 0xFF0284C7);
+        dlQwen.setOnClickListener(v -> localLlm.startDownload(() -> main.post(this::updateUiState)));
+        Button importQwen = makeTonalButton("导入 .task", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
+        importQwen.setOnClickListener(v -> pickLocalModel());
+        Button delQwen = makeTonalButton("删", pal.dangerBg, pal.dangerText, pal.dangerBorder);
+        delQwen.setOnClickListener(v -> {
+            settings.setCustomModelPath("");
+            localLlm.remove("", () -> main.post(this::updateUiState));
         });
-        displayCard.addView(lockSubCheck);
+        addWeighted(qwenBtns, dlQwen, 1.45f, dp(6));
+        addWeighted(qwenBtns, importQwen, 0.95f, dp(6));
+        addWeighted(qwenBtns, delQwen, 0.55f, 0);
+        qwenCard.addView(qwenBtns);
 
-        CheckBox showSrc = makeCheck("字幕下方同时显示识别原文", settings.showSource());
-        showSrc.setOnCheckedChangeListener((b, checked) -> settings.setShowSource(checked));
-        displayCard.addView(showSrc);
-
-        // 4. Collapsible: Offline Models (auto-open if active offline model isn't ready yet)
-        boolean expandModels = (TrSettings.ENGINE_HYMT.equals(curEngine) && !hyMt.ready(settings.customGgufPath()))
-            || (TrSettings.ENGINE_QWEN.equals(curEngine) && !localLlm.ready(settings.customModelPath()))
-            || (TrSettings.ENGINE_MLKIT.equals(curEngine) && !mlKit.ready());
-        LinearLayout modelBody = makeCollapsibleCard(root, "离线模型管理（Hy-MT3 / Qwen2.5 / ML Kit）", expandModels);
-
+        // 2. Hy-MT3 Card
+        LinearLayout hymtCard = makeCard(col, "Hy-MT3-1.8B-1.25bit", "GGUF · NEON");
         hymtStatusText = new TextView(this);
-        hymtStatusText.setTextColor(0xFFCBD5E1);
-        hymtStatusText.setTextSize(13f);
-        hymtStatusText.setPadding(0, 4, 0, 10);
-        modelBody.addView(hymtStatusText);
+        hymtStatusText.setTextColor(pal.textSecondary);
+        hymtStatusText.setTextSize(12.5f);
+        hymtStatusText.setPadding(0, 0, 0, dp(10));
+        hymtCard.addView(hymtStatusText);
 
         LinearLayout hymtBtns = makeRow();
-        Button dlHymt = makeButton("下载 440M", 0xFF6366F1);
+        Button dlHymt = makePrimaryButton("下载 440M", 0xFF4F46E5);
         dlHymt.setOnClickListener(v -> hyMt.startDownload(() -> main.post(this::updateUiState)));
-        Button testHymt = makeButton("测试", 0xFF0EA5E9);
+        Button testHymt = makeTonalButton("测试", pal.accentBg, pal.accent, pal.accentBorder);
         testHymt.setOnClickListener(v -> {
             Toast.makeText(this, "正在测试加载 Hy-MT3…", Toast.LENGTH_SHORT).show();
             hyMt.runSelfTest(settings.customGgufPath(), msg -> main.post(() -> {
@@ -387,124 +741,293 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             }));
         });
-        Button importHymt = makeButton("导入", 0xFF334155);
+        Button importHymt = makeTonalButton("导入", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
         importHymt.setOnClickListener(v -> pickLocalGguf());
-        Button delHymt = makeButton("删", 0xFF991B1B);
+        Button delHymt = makeTonalButton("删", pal.dangerBg, pal.dangerText, pal.dangerBorder);
         delHymt.setOnClickListener(v -> {
             settings.setCustomGgufPath("");
             hyMt.remove("", () -> main.post(this::updateUiState));
         });
-        addWeighted(hymtBtns, dlHymt, 1.25f);
-        addWeighted(hymtBtns, testHymt, 0.85f);
-        addWeighted(hymtBtns, importHymt, 0.85f);
-        addWeighted(hymtBtns, delHymt, 0.55f);
-        modelBody.addView(hymtBtns);
+        addWeighted(hymtBtns, dlHymt, 1.2f, dp(6));
+        addWeighted(hymtBtns, testHymt, 0.8f, dp(6));
+        addWeighted(hymtBtns, importHymt, 0.8f, dp(6));
+        addWeighted(hymtBtns, delHymt, 0.5f, 0);
+        hymtCard.addView(hymtBtns);
 
-        qwenStatusText = new TextView(this);
-        qwenStatusText.setTextColor(0xFFCBD5E1);
-        qwenStatusText.setTextSize(13f);
-        qwenStatusText.setPadding(0, 18, 0, 10);
-        modelBody.addView(qwenStatusText);
-
-        LinearLayout qwenBtns = makeRow();
-        Button dlQwen = makeButton("下载 1.5B", 0xFF0EA5E9);
-        dlQwen.setOnClickListener(v -> localLlm.startDownload(() -> main.post(this::updateUiState)));
-        Button importQwen = makeButton("导入 .task", 0xFF334155);
-        importQwen.setOnClickListener(v -> pickLocalModel());
-        Button delQwen = makeButton("删除", 0xFF991B1B);
-        delQwen.setOnClickListener(v -> {
-            settings.setCustomModelPath("");
-            localLlm.remove("", () -> main.post(this::updateUiState));
-        });
-        addWeighted(qwenBtns, dlQwen, 1.4f);
-        addWeighted(qwenBtns, importQwen, 1.0f);
-        addWeighted(qwenBtns, delQwen, 0.7f);
-        modelBody.addView(qwenBtns);
-
+        // 3. ML Kit Card
+        LinearLayout mlCard = makeCard(col, "ML Kit 极速离线", "约 30 MB");
         mlkitStatusText = new TextView(this);
-        mlkitStatusText.setTextColor(0xFFCBD5E1);
-        mlkitStatusText.setTextSize(13f);
-        mlkitStatusText.setPadding(0, 18, 0, 10);
-        modelBody.addView(mlkitStatusText);
+        mlkitStatusText.setTextColor(pal.textSecondary);
+        mlkitStatusText.setTextSize(12.5f);
+        mlkitStatusText.setPadding(0, 0, 0, dp(10));
+        mlCard.addView(mlkitStatusText);
 
         LinearLayout mlBtns = makeRow();
-        Button dlMl = makeButton("下载 ML Kit（~30 MB）", 0xFF10B981);
+        Button dlMl = makePrimaryButton("下载 ML Kit", 0xFF059669);
         dlMl.setOnClickListener(v -> mlKit.startDownload(() -> main.post(this::updateUiState)));
-        Button delMl = makeButton("卸载", 0xFF991B1B);
+        Button delMl = makeTonalButton("卸载", pal.dangerBg, pal.dangerText, pal.dangerBorder);
         delMl.setOnClickListener(v -> mlKit.remove(() -> main.post(this::updateUiState)));
-        addWeighted(mlBtns, dlMl, 1.6f);
-        addWeighted(mlBtns, delMl, 0.8f);
-        modelBody.addView(mlBtns);
+        addWeighted(mlBtns, dlMl, 1.5f, dp(8));
+        addWeighted(mlBtns, delMl, 0.7f, 0);
+        mlCard.addView(mlBtns);
 
-        // 5. Collapsible: Online API
-        boolean expandApi = TrSettings.ENGINE_ONLINE.equals(curEngine) && !settings.hasOnlineConfig();
-        LinearLayout apiBody = makeCollapsibleCard(root, "高级 · 在线接口配置（云端模式/一键精翻）", expandApi);
-        endpointInput = makeInput(apiBody, "接口地址（OpenAI 兼容）", settings.apiEndpoint(), false);
-        keyInput = makeInput(apiBody, "API Key", settings.apiKey(), true);
-        modelInput = makeInput(apiBody, "模型名称（如 deepseek-chat / doubao-seed-1-6-flash）", settings.apiModel(), false);
+        // 4. Online API Card with One-Tap Presets
+        LinearLayout apiCard = makeCard(col, "在线接口（OpenAI 兼容）", "一键填预设");
+        LinearLayout presetRow = makeRow();
+        LinearLayout.LayoutParams prLp = matchWrap();
+        prLp.bottomMargin = dp(10);
+        addPresetChip(presetRow, "免 Key", "", "", dp(5));
+        addPresetChip(presetRow, "智谱Flash", "https://open.bigmodel.cn/api/paas/v4/chat/completions", "glm-4-flash", dp(5));
+        addPresetChip(presetRow, "DeepSeek", "https://api.deepseek.com/v1/chat/completions", "deepseek-chat", dp(5));
+        addPresetChip(presetRow, "豆包Seed", "https://ark.cn-beijing.volces.com/api/v3/chat/completions", "doubao-seed-1-6-flash", 0);
+        apiCard.addView(presetRow, prLp);
 
-        // 6. Collapsible: Custom Glossary
-        LinearLayout glBody = makeCollapsibleCard(root, "高级 · 自定义游戏术语表（原文=译文）", false);
+        endpointInput = makeInput(apiCard, "接口地址（留空则走免 Key 免费通道）", settings.apiEndpoint(), false);
+        modelInput = makeInput(apiCard, "模型名称（如 glm-4-flash / deepseek-chat）", settings.apiModel(), false);
+        keyInput = makeInput(apiCard, "API Key（免 Key 通道可留空）", settings.apiKey(), true);
+
+        Button saveApiBtn = makeTonalButton("保存接口配置", pal.accentBg, pal.accent, pal.accentBorder);
+        saveApiBtn.setOnClickListener(v -> {
+            saveInputs();
+            notifyServiceSettingsChanged();
+            updateUiState();
+            Toast.makeText(this, "在线接口配置已保存", Toast.LENGTH_SHORT).show();
+        });
+        apiCard.addView(saveApiBtn, matchWrap());
+
+        // 5. Custom Glossary Card
+        LinearLayout glCard = makeCard(col, "自定义游戏术语表（原文=译文）", null);
         glossaryInput = new EditText(this);
         glossaryInput.setText(settings.glossaryRaw());
         glossaryInput.setHint("示例：\nNevermind=算了\nEASES YOUR WORRIES=缓解你的担忧");
-        glossaryInput.setHintTextColor(0xFF64748B);
-        glossaryInput.setTextColor(Color.WHITE);
+        glossaryInput.setHintTextColor(pal.textMuted);
+        glossaryInput.setTextColor(pal.textPrimary);
+        glossaryInput.setTextSize(13f);
         glossaryInput.setMinLines(3);
         glossaryInput.setGravity(Gravity.TOP | Gravity.START);
-        glossaryInput.setBackgroundColor(0xFF1E293B);
-        glossaryInput.setPadding(20, 16, 20, 16);
-        glBody.addView(glossaryInput);
+        glossaryInput.setBackground(makeRoundedDrawable(pal.inputBg, pal.surfaceBorder, 12));
+        glossaryInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams glLp = matchWrap();
+        glLp.bottomMargin = dp(10);
+        glCard.addView(glossaryInput, glLp);
 
-        Button saveBtn = makeButton("保存高级配置", 0xFF334155);
-        saveBtn.setOnClickListener(v -> {
+        Button saveGlBtn = makeTonalButton("保存术语表", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
+        saveGlBtn.setOnClickListener(v -> {
             saveInputs();
             notifyServiceSettingsChanged();
-            Toast.makeText(this, "配置已保存", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "术语表已保存", Toast.LENGTH_SHORT).show();
         });
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sp.topMargin = 18;
-        root.addView(saveBtn, sp);
+        glCard.addView(saveGlBtn, matchWrap());
 
-        return scroll;
+        return col;
     }
 
-    private LinearLayout makeCollapsibleCard(LinearLayout parent, String title, boolean initiallyExpanded) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(28, 20, 28, 20);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(24f);
-        bg.setColor(0xFF121826);
-        bg.setStroke(2, 0xFF202D44);
-        card.setBackground(bg);
+    private LinearLayout buildBottomNav() {
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setBackgroundColor(pal.navBg);
+        nav.setPadding(dp(10), dp(7), dp(10), dp(9));
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = 18;
-        parent.addView(card, lp);
+        LinearLayout wrapper = new LinearLayout(this);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        View topBorder = new View(this);
+        topBorder.setBackgroundColor(pal.navBorder);
+        wrapper.addView(topBorder, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        wrapper.addView(nav, matchWrap());
 
-        TextView header = new TextView(this);
-        header.setText((initiallyExpanded ? "▾  " : "▸  ") + title);
-        header.setTextColor(0xFF7DD3FC);
-        header.setTextSize(14f);
-        header.setTypeface(Typeface.DEFAULT_BOLD);
-        header.setPadding(0, 4, 0, 4);
-        card.addView(header);
+        String[] icons = { "◉", "▤", "❖" };
+        String[] titles = { "主控台", "外观与字幕", "模型与接口" };
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(dp(4), dp(6), dp(4), dp(6));
 
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(0, 12, 0, 0);
-        body.setVisibility(initiallyExpanded ? View.VISIBLE : View.GONE);
-        card.addView(body);
+            TextView ic = new TextView(this);
+            ic.setText(icons[i]);
+            ic.setTextSize(14f);
+            ic.setTypeface(Typeface.DEFAULT_BOLD);
+            ic.setGravity(Gravity.CENTER);
+            item.addView(ic);
 
-        header.setOnClickListener(v -> {
-            boolean show = body.getVisibility() != View.VISIBLE;
-            body.setVisibility(show ? View.VISIBLE : View.GONE);
-            header.setText((show ? "▾  " : "▸  ") + title);
+            TextView lb = new TextView(this);
+            lb.setText(titles[i]);
+            lb.setTextSize(11f);
+            lb.setGravity(Gravity.CENTER);
+            item.addView(lb);
+
+            item.setOnClickListener(v -> selectTab(idx));
+            navTabs[i] = item;
+            navIcons[i] = ic;
+            navLabels[i] = lb;
+            addWeighted(nav, item, 1f, i < 2 ? dp(6) : 0);
+        }
+        return wrapper;
+    }
+
+    private void selectTab(int tab) {
+        currentTab = tab;
+        if (tabHome != null) tabHome.setVisibility(tab == TAB_HOME ? View.VISIBLE : View.GONE);
+        if (tabStyle != null) tabStyle.setVisibility(tab == TAB_STYLE ? View.VISIBLE : View.GONE);
+        if (tabModels != null) tabModels.setVisibility(tab == TAB_MODELS ? View.VISIBLE : View.GONE);
+        if (contentScroll != null) contentScroll.scrollTo(0, 0);
+
+        for (int i = 0; i < 3; i++) {
+            boolean active = (i == tab);
+            if (navTabs[i] != null) {
+                navTabs[i].setBackground(active
+                    ? makeRoundedDrawable(pal.accentBg, Color.TRANSPARENT, 12)
+                    : null);
+            }
+            if (navIcons[i] != null) navIcons[i].setTextColor(active ? pal.accent : pal.textMuted);
+            if (navLabels[i] != null) {
+                navLabels[i].setTextColor(active ? pal.accent : pal.textMuted);
+                navLabels[i].setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            }
+        }
+    }
+
+    private LinearLayout buildEngineTile(
+        String engineKey, String titleText, String badgeText, int badgeBg, int badgeFg,
+        String subText, boolean emeraldDefault
+    ) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setPadding(dp(12), dp(11), dp(12), dp(11));
+
+        LinearLayout top = makeRow();
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(titleText);
+        t.setTextColor(pal.textPrimary);
+        t.setTextSize(13f);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView b = new TextView(this);
+        b.setText(badgeText);
+        b.setTextColor(badgeFg);
+        b.setTextSize(10f);
+        b.setPadding(dp(6), dp(2), dp(6), dp(2));
+        b.setBackground(makeRoundedDrawable(badgeBg, Color.TRANSPARENT, 6));
+        top.addView(b);
+        tile.addView(top);
+
+        TextView sub = new TextView(this);
+        sub.setText(subText);
+        sub.setTextColor(pal.textSecondary);
+        sub.setTextSize(11f);
+        sub.setPadding(0, dp(4), 0, dp(6));
+        tile.addView(sub);
+
+        TextView stat = new TextView(this);
+        stat.setText("● 检测中");
+        stat.setTextColor(emeraldDefault ? pal.emeraldText : pal.accent);
+        stat.setTextSize(10.5f);
+        stat.setTypeface(Typeface.DEFAULT_BOLD);
+        stat.setSingleLine(true);
+        stat.setEllipsize(TextUtils.TruncateAt.END);
+        tile.addView(stat);
+        tile.setTag(stat);
+
+        tile.setOnClickListener(v -> {
+            settings.setEngine(engineKey);
+            notifyServiceSettingsChanged();
+            updateUiState();
+            Toast.makeText(this, "已切换引擎：" + titleText, Toast.LENGTH_SHORT).show();
         });
-        return body;
+        engineCards.put(engineKey, tile);
+        return tile;
+    }
+
+    private void addPresetChip(LinearLayout row, String label, String url, String model, int rightMargin) {
+        TextView tv = makePill(label, pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
+        tv.setTextSize(11f);
+        tv.setSingleLine(true);
+        tv.setOnClickListener(v -> {
+            if (endpointInput != null) endpointInput.setText(url);
+            if (modelInput != null) modelInput.setText(model);
+            if (url.isEmpty() && keyInput != null) keyInput.setText("");
+            saveInputs();
+            notifyServiceSettingsChanged();
+            updateUiState();
+            Toast.makeText(this, "已填充预设：" + label, Toast.LENGTH_SHORT).show();
+        });
+        addWeighted(row, tv, 1f, rightMargin);
+    }
+
+    private void addSegOption(
+        LinearLayout row, Map<String, TextView> map, String key, String label, int rightMargin, View.OnClickListener onClick
+    ) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(12f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
+        tv.setPadding(dp(6), dp(9), dp(6), dp(9));
+        tv.setOnClickListener(onClick);
+        map.put(key, tv);
+        addWeighted(row, tv, 1f, rightMargin);
+    }
+
+    private void updateSegmentSelection(Map<String, TextView> map, String activeKey) {
+        for (Map.Entry<String, TextView> e : map.entrySet()) {
+            boolean active = e.getKey().equals(activeKey);
+            TextView tv = e.getValue();
+            tv.setTextColor(active ? pal.accent : pal.textSecondary);
+            tv.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            tv.setBackground(makeRoundedDrawable(
+                active ? pal.accentBg : pal.surfaceBg,
+                active ? pal.accentBorder : pal.surfaceBorder,
+                10
+            ));
+        }
+    }
+
+    private interface BoolConsumer { void accept(boolean v); }
+
+    private Switch addSwitchRow(LinearLayout parent, String title, String desc, boolean checked, BoolConsumer onChange) {
+        LinearLayout row = makeRow();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(4), 0, dp(4));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextColor(pal.textPrimary);
+        t.setTextSize(13f);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        texts.addView(t);
+
+        TextView d = new TextView(this);
+        d.setText(desc);
+        d.setTextColor(pal.textSecondary);
+        d.setTextSize(11.5f);
+        d.setPadding(0, dp(2), 0, 0);
+        texts.addView(d);
+
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        sw.setOnCheckedChangeListener((b, c) -> onChange.accept(c));
+        row.addView(sw);
+
+        parent.addView(row, matchWrap());
+        return sw;
+    }
+
+    private void addDivider(LinearLayout parent) {
+        View line = new View(this);
+        line.setBackgroundColor(pal.divider);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        lp.topMargin = dp(8);
+        lp.bottomMargin = dp(8);
+        parent.addView(line, lp);
     }
 
     private interface IntConsumer { void accept(int value); }
@@ -521,36 +1044,129 @@ public final class MainActivity extends Activity {
 
     private TextView makeSliderLabel(LinearLayout parent, String text) {
         TextView tv = new TextView(this);
-        tv.setTextColor(0xFFCBD5E1);
-        tv.setTextSize(13f);
-        tv.setPadding(0, 10, 0, 2);
+        tv.setTextColor(pal.textSecondary);
+        tv.setTextSize(12.5f);
+        tv.setPadding(0, dp(10), 0, dp(2));
         tv.setText(text);
         parent.addView(tv);
         return tv;
     }
 
-    private CheckBox makeCheck(String text, boolean checked) {
-        CheckBox cb = new CheckBox(this);
-        cb.setText(text);
-        cb.setTextColor(0xFFE2E8F0);
-        cb.setTextSize(13f);
-        cb.setChecked(checked);
-        cb.setPadding(6, 8, 6, 8);
-        return cb;
-    }
-
-    private TextView makePill(String text, int bgColor, int textColor) {
+    private TextView makePill(String text, int bgColor, int textColor, int strokeColor) {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(textColor);
-        tv.setTextSize(11.5f);
+        tv.setTextSize(11f);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(16, 8, 16, 8);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(20f);
-        bg.setColor(bgColor);
-        tv.setBackground(bg);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setPadding(dp(10), dp(5), dp(10), dp(5));
+        tv.setBackground(makeRoundedDrawable(bgColor, strokeColor, 14));
         return tv;
+    }
+
+    private LinearLayout makeCard(LinearLayout parent, String header, String rightHint) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(13), dp(14), dp(14));
+        card.setBackground(makeRoundedDrawable(pal.cardBg, pal.cardBorder, 16));
+
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.topMargin = dp(12);
+        parent.addView(card, lp);
+
+        LinearLayout headRow = makeRow();
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hLp = matchWrap();
+        hLp.bottomMargin = dp(10);
+
+        TextView tv = new TextView(this);
+        tv.setText(header);
+        tv.setTextColor(pal.accent);
+        tv.setTextSize(13f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        headRow.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (rightHint != null && !rightHint.isEmpty()) {
+            TextView rh = new TextView(this);
+            rh.setText(rightHint);
+            rh.setTextColor(pal.textMuted);
+            rh.setTextSize(11f);
+            headRow.addView(rh);
+        }
+        card.addView(headRow, hLp);
+        return card;
+    }
+
+    private Button makePrimaryButton(String text, int color) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(Color.WHITE);
+        b.setAllCaps(false);
+        b.setTextSize(13.5f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setBackground(makeRoundedDrawable(color, Color.TRANSPARENT, 12));
+        b.setPadding(dp(12), dp(10), dp(12), dp(10));
+        b.setMinHeight(0);
+        b.setMinimumHeight(dp(40));
+        return b;
+    }
+
+    private Button makeTonalButton(String text, int bgColor, int fgColor, int borderColor) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(fgColor);
+        b.setAllCaps(false);
+        b.setTextSize(12.5f);
+        b.setBackground(makeRoundedDrawable(bgColor, borderColor, 11));
+        b.setPadding(dp(10), dp(8), dp(10), dp(8));
+        b.setMinHeight(0);
+        b.setMinimumHeight(dp(36));
+        return b;
+    }
+
+    private EditText makeInput(LinearLayout parent, String hint, String value, boolean secret) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setHintTextColor(pal.textMuted);
+        et.setText(value);
+        et.setTextColor(pal.textPrimary);
+        et.setTextSize(13f);
+        et.setSingleLine(true);
+        if (secret) et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        et.setBackground(makeRoundedDrawable(pal.inputBg, pal.surfaceBorder, 10));
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.bottomMargin = dp(8);
+        parent.addView(et, lp);
+        return et;
+    }
+
+    private GradientDrawable makeRoundedDrawable(int fillColor, int strokeColor, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setCornerRadius(dpf(radiusDp));
+        d.setColor(fillColor);
+        if (strokeColor != Color.TRANSPARENT) {
+            d.setStroke(dp(1), strokeColor);
+        }
+        return d;
+    }
+
+    private LinearLayout makeRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        return row;
+    }
+
+    private static LinearLayout.LayoutParams matchWrap() {
+        return new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private void addWeighted(LinearLayout row, View child, float weight, int rightMarginPx) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
+        lp.rightMargin = rightMarginPx;
+        row.addView(child, lp);
     }
 
     private void openAppWhitelistDialog() {
@@ -588,7 +1204,10 @@ public final class MainActivity extends Activity {
             labels[i] = pkgToLabel.get(p) + " (" + p + ")";
             checked[i] = current.contains(p);
         }
-        new AlertDialog.Builder(this)
+        int dlgTheme = isLight
+            ? android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+            : android.R.style.Theme_DeviceDefault_Dialog_Alert;
+        new AlertDialog.Builder(this, dlgTheme)
             .setTitle("选择自动激活翻译的目标应用")
             .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
             .setPositiveButton("确定", (dialog, which) -> {
@@ -663,21 +1282,44 @@ public final class MainActivity extends Activity {
     }
 
     private void updateUiState() {
-        statusText.setText("状态：" + ScreenTrService.liveStatus);
+        if (statusText == null || pal == null) return;
+        statusText.setText(ScreenTrService.liveStatus);
+
+        if (liveDot != null && liveDot.getBackground() instanceof GradientDrawable) {
+            ((GradientDrawable) liveDot.getBackground()).setColor(ScreenTrService.running ? 0xFF10B981 : pal.textMuted);
+        }
+
         toggleBtn.setText(ScreenTrService.running ? "停止悬浮翻译" : "开启悬浮翻译");
-        ((GradientDrawable) toggleBtn.getBackground()).setColor(ScreenTrService.running ? 0xFFDC2626 : 0xFF2563EB);
+        toggleBtn.setBackground(makeRoundedDrawable(
+            ScreenTrService.running ? 0xFFDC2626 : 0xFF2563EB, Color.TRANSPARENT, 12));
 
         String eng = settings.engine();
         badgeEngine.setText(TrSettings.ENGINE_HYMT.equals(eng) ? "引擎: Hy-MT3"
             : (TrSettings.ENGINE_QWEN.equals(eng) ? "引擎: Qwen"
             : (TrSettings.ENGINE_ONLINE.equals(eng) ? "引擎: 在线" : "引擎: MLKit")));
 
+        // Highlight active 2x2 engine tile
+        for (Map.Entry<String, LinearLayout> e : engineCards.entrySet()) {
+            boolean active = e.getKey().equals(eng);
+            if (active) {
+                GradientDrawable gd = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[] { pal.engineActiveStart, pal.engineActiveEnd }
+                );
+                gd.setCornerRadius(dpf(12));
+                gd.setStroke(dp(1) + 1, pal.engineActiveBorder);
+                e.getValue().setBackground(gd);
+            } else {
+                e.getValue().setBackground(makeRoundedDrawable(pal.surfaceBg, pal.surfaceBorder, 12));
+            }
+        }
+
         Set<String> wl = settings.whitelistPackages();
-        badgeWhitelist.setText(wl.isEmpty() ? "白名单: 全部" : ("白名单: " + wl.size() + "个"));
+        badgeWhitelist.setText(wl.isEmpty() ? "白名单: 全部" : ("白名单: " + wl.size() + "款"));
         if (wl.isEmpty()) {
             whitelistSummaryText.setText("当前模式：全部应用生效（未限制）");
         } else {
-            whitelistSummaryText.setText("已选 " + wl.size() + " 个目标应用（切出自动休眠并释放模型内存）");
+            whitelistSummaryText.setText("已选 " + wl.size() + " 款目标游戏（切出自动休眠释放内存）");
         }
 
         boolean overlayOk = Settings.canDrawOverlays(this);
@@ -685,20 +1327,48 @@ public final class MainActivity extends Activity {
         boolean batOk = isBatteryOptimizedIgnored();
         int okCount = (overlayOk ? 1 : 0) + (usageOk ? 1 : 0) + (batOk ? 1 : 0);
         badgeHealth.setText("权限: " + okCount + "/3");
-        ((GradientDrawable) badgeHealth.getBackground()).setColor(okCount == 3 ? 0xFF065F46 : 0xFF334155);
+        if (okCount == 3) {
+            badgeHealth.setTextColor(pal.emeraldText);
+            badgeHealth.setBackground(makeRoundedDrawable(pal.emeraldBg, pal.emeraldBorder, 14));
+        } else {
+            badgeHealth.setTextColor(pal.textPrimary);
+            badgeHealth.setBackground(makeRoundedDrawable(pal.surfaceBg, pal.surfaceBorder, 14));
+        }
 
         String usageTxt = usageOk ? "应用识别：已授权" : "应用识别：未授权";
         String batTxt = batOk ? "后台防杀：已加白" : "后台防杀：建议开启";
-        permStatusText.setText(usageTxt + "   ·   " + batTxt);
+        permStatusText.setText(usageTxt + "  ·  " + batTxt);
 
-        hotZoneInfoText.setText("已自动记住 " + settings.learnedHotZoneCount() + " 个应用的英文热点区");
-        if (lockSubCheck != null) lockSubCheck.setChecked(settings.subtitleLocked());
+        hotZoneInfoText.setText("已记住 " + settings.learnedHotZoneCount() + " 个应用热点区");
+
+        updateSegmentSelection(appThemeBtns, settings.appTheme());
+        updateSegmentSelection(subThemeBtns, settings.subtitleTheme());
+        updateSegmentSelection(posBtns, settings.subtitlePosition());
+        if (lockSubSwitch != null && lockSubSwitch.isChecked() != settings.subtitleLocked()) {
+            lockSubSwitch.setChecked(settings.subtitleLocked());
+        }
 
         hyMt.refreshStatus(settings.customGgufPath());
+        boolean hymtOk = hyMt.ready(settings.customGgufPath());
         hymtStatusText.setText(hyMt.status());
+        hymtCardStat.setText(hymtOk ? "● 已就绪 (440 MB)" : "○ 未下载（点模型页）");
+        hymtCardStat.setTextColor(hymtOk ? pal.emeraldText : pal.textMuted);
+
         localLlm.refreshStatus(settings.customModelPath());
+        boolean qwenOk = localLlm.ready(settings.customModelPath());
         qwenStatusText.setText(localLlm.status());
+        qwenCardStat.setText(qwenOk ? "● 已就绪 (1.5B/0.5B)" : "○ 未下载（支持续传）");
+        qwenCardStat.setTextColor(qwenOk ? pal.emeraldText : pal.textMuted);
+
+        boolean mlOk = mlKit.ready();
         mlkitStatusText.setText(mlKit.status());
+        mlkitCardStat.setText(mlOk ? "● 已就绪 (30 MB)" : "○ 未下载 (30 MB)");
+        mlkitCardStat.setTextColor(mlOk ? pal.emeraldText : pal.textMuted);
+
+        onlineCardStat.setText(settings.hasOnlineConfig()
+            ? ("● " + settings.apiModel())
+            : "● 免 Key 免费通道");
+        onlineCardStat.setTextColor(pal.accent);
     }
 
     private void requestPermissionsAndStart() {
@@ -794,7 +1464,7 @@ public final class MainActivity extends Activity {
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
                 String name = queryDisplayName(uri);
-                if (name == null || !name.toLowerCase(java.util.Locale.ROOT).endsWith(".gguf")) {
+                if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".gguf")) {
                     name = "imported_hymt3.gguf";
                 }
                 File dir = new File(getNoBackupFilesDir(), "gguf-models");
@@ -825,96 +1495,5 @@ public final class MainActivity extends Activity {
             }
         } catch (Exception ignored) { }
         return null;
-    }
-
-    private LinearLayout makeCard(LinearLayout parent, String header) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(28, 22, 28, 22);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(24f);
-        bg.setColor(0xFF121826);
-        bg.setStroke(2, 0xFF202D44);
-        card.setBackground(bg);
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = 18;
-        parent.addView(card, lp);
-
-        TextView tv = new TextView(this);
-        tv.setText(header);
-        tv.setTextColor(0xFF38BDF8);
-        tv.setTextSize(14f);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(0, 0, 0, 12);
-        card.addView(tv);
-        return card;
-    }
-
-    private RadioButton makeRadio(String label) {
-        RadioButton rb = new RadioButton(this);
-        rb.setText(label);
-        rb.setTextColor(0xFFF1F5F9);
-        rb.setTextSize(13.5f);
-        rb.setPadding(8, 9, 8, 9);
-        return rb;
-    }
-
-    private Button makeButton(String text, int color) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(Color.WHITE);
-        b.setAllCaps(false);
-        b.setTextSize(13.5f);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(18f);
-        bg.setColor(color);
-        b.setBackground(bg);
-        b.setPadding(20, 18, 20, 18);
-        return b;
-    }
-
-    private Button makeSmallButton(String text, int color) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(0xFFE2E8F0);
-        b.setAllCaps(false);
-        b.setTextSize(12f);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(14f);
-        bg.setColor(color);
-        b.setBackground(bg);
-        b.setPadding(18, 10, 18, 10);
-        return b;
-    }
-
-    private EditText makeInput(LinearLayout parent, String hint, String value, boolean secret) {
-        EditText et = new EditText(this);
-        et.setHint(hint);
-        et.setHintTextColor(0xFF64748B);
-        et.setText(value);
-        et.setTextColor(Color.WHITE);
-        et.setSingleLine(true);
-        if (secret) et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        et.setBackgroundColor(0xFF1E293B);
-        et.setPadding(20, 16, 20, 16);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = 14;
-        parent.addView(et, lp);
-        return et;
-    }
-
-    private LinearLayout makeRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        return row;
-    }
-
-    private void addWeighted(LinearLayout row, View child, float weight) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
-        lp.rightMargin = 10;
-        row.addView(child, lp);
     }
 }

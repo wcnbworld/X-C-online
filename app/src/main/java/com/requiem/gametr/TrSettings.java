@@ -2,6 +2,7 @@ package com.requiem.gametr;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -9,7 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Persistent settings for X-C GameTR standalone translator (v0.4.0). */
+/** Persistent settings for X-C GameTR standalone translator (v0.5.0). */
 final class TrSettings {
     static final String ENGINE_HYMT = "hymt";
     static final String ENGINE_QWEN = "qwen";
@@ -20,6 +21,14 @@ final class TrSettings {
     static final String POS_TOP = "top";
     static final String POS_BOTTOM = "bottom";
     static final String POS_CUSTOM = "custom";
+
+    static final String THEME_DARK = "dark";
+    static final String THEME_LIGHT = "light";
+    static final String THEME_SYSTEM = "system";
+
+    static final String SUB_THEME_FOLLOW = "follow";
+    static final String SUB_THEME_DARK = "dark";
+    static final String SUB_THEME_LIGHT = "light";
 
     private static final String PREFS = "xc_gametr_settings";
     private final SharedPreferences prefs;
@@ -35,6 +44,38 @@ final class TrSettings {
     }
 
     void setEngine(String v) { prefs.edit().putString("engine", v).apply(); }
+
+    String appTheme() {
+        String v = prefs.getString("app_theme", THEME_SYSTEM);
+        if (THEME_DARK.equals(v) || THEME_LIGHT.equals(v) || THEME_SYSTEM.equals(v)) return v;
+        return THEME_SYSTEM;
+    }
+
+    void setAppTheme(String v) { prefs.edit().putString("app_theme", v).apply(); }
+
+    String subtitleTheme() {
+        String v = prefs.getString("sub_theme", SUB_THEME_FOLLOW);
+        if (SUB_THEME_DARK.equals(v) || SUB_THEME_LIGHT.equals(v) || SUB_THEME_FOLLOW.equals(v)) return v;
+        return SUB_THEME_FOLLOW;
+    }
+
+    void setSubtitleTheme(String v) { prefs.edit().putString("sub_theme", v).apply(); }
+
+    boolean isAppLight(Context ctx) {
+        String mode = appTheme();
+        if (THEME_LIGHT.equals(mode)) return true;
+        if (THEME_DARK.equals(mode)) return false;
+        if (ctx == null || ctx.getResources() == null) return false;
+        int uiMode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return uiMode != Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    boolean isSubtitleLight(Context ctx) {
+        String st = subtitleTheme();
+        if (SUB_THEME_LIGHT.equals(st)) return true;
+        if (SUB_THEME_DARK.equals(st)) return false;
+        return isAppLight(ctx);
+    }
 
     boolean preserveProperNouns() { return prefs.getBoolean("preserve_proper_nouns", true); }
     void setPreserveProperNouns(boolean v) { prefs.edit().putBoolean("preserve_proper_nouns", v).apply(); }

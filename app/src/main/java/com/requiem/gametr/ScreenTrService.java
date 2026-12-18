@@ -135,7 +135,10 @@ public final class ScreenTrService extends Service {
 
     private LinearLayout subtitleCard;
     private LinearLayout subtitleHeader;
+    private TextView subtitleDragHandle;
+    private TextView subtitleRefineBtn;
     private TextView subtitleLockBtn;
+    private TextView subtitleCloseBtn;
     private MaxHeightScrollView subtitleScroll;
     private TextView subtitleView;
     private WindowManager.LayoutParams subtitleParams;
@@ -507,6 +510,7 @@ public final class ScreenTrService extends Service {
         subtitleHeader.setPadding(hPad, vPad, hPad, vPad);
 
         TextView dragHandle = new TextView(this);
+        subtitleDragHandle = dragHandle;
         dragHandle.setText("━━ 拖动调位置");
         dragHandle.setTextColor(0x99CBD5E1);
         dragHandle.setTextSize(11f);
@@ -514,9 +518,9 @@ public final class ScreenTrService extends Service {
         dragHandle.setPadding(0, Math.round(2 * density), 0, Math.round(2 * density));
         subtitleHeader.addView(dragHandle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView refineBtn = makeHeaderChip("精翻", 0x5538BDF8);
-        refineBtn.setOnClickListener(v -> triggerCloudRefine());
-        subtitleHeader.addView(refineBtn);
+        subtitleRefineBtn = makeHeaderChip("精翻", 0x5538BDF8);
+        subtitleRefineBtn.setOnClickListener(v -> triggerCloudRefine());
+        subtitleHeader.addView(subtitleRefineBtn);
 
         subtitleLockBtn = makeHeaderChip("锁", 0x4464748B);
         subtitleLockBtn.setOnClickListener(v -> {
@@ -526,9 +530,9 @@ public final class ScreenTrService extends Service {
         });
         subtitleHeader.addView(subtitleLockBtn);
 
-        TextView closeBtn = makeHeaderChip("×", 0x44EF4444);
-        closeBtn.setOnClickListener(v -> subtitleCard.setVisibility(View.GONE));
-        subtitleHeader.addView(closeBtn);
+        subtitleCloseBtn = makeHeaderChip("×", 0x44EF4444);
+        subtitleCloseBtn.setOnClickListener(v -> subtitleCard.setVisibility(View.GONE));
+        subtitleHeader.addView(subtitleCloseBtn);
 
         subtitleCard.addView(subtitleHeader, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -643,10 +647,11 @@ public final class ScreenTrService extends Service {
         orbMenuView.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(8 * density);
         orbMenuView.setPadding(pad, pad, pad, pad);
+        boolean lightSub = settings.isSubtitleLight(this);
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(14f * density);
-        bg.setColor(0xEE0F172A);
-        bg.setStroke(Math.max(2, Math.round(1.2f * density)), 0x6638BDF8);
+        bg.setColor(lightSub ? 0xF5FFFFFF : 0xEE0F172A);
+        bg.setStroke(Math.max(2, Math.round(1.2f * density)), lightSub ? 0x770284C7 : 0x6638BDF8);
         orbMenuView.setBackground(bg);
 
         GameTrHotZone.NormRect curManual = activeManualRegion(activePkgKey());
@@ -736,7 +741,7 @@ public final class ScreenTrService extends Service {
     private void addOrbMenuItem(String text, Runnable action) {
         TextView item = new TextView(this);
         item.setText(text);
-        item.setTextColor(0xFFF1F5F9);
+        item.setTextColor(settings.isSubtitleLight(this) ? 0xFF0F172A : 0xFFF1F5F9);
         item.setTextSize(13f);
         int ph = Math.round(10 * density);
         int pv = Math.round(8 * density);
@@ -760,10 +765,11 @@ public final class ScreenTrService extends Service {
         historyPanel.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(14 * density);
         historyPanel.setPadding(pad, pad, pad, pad);
+        boolean lightSub = settings.isSubtitleLight(this);
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(16f * density);
-        bg.setColor(0xF00B1220);
-        bg.setStroke(Math.max(2, Math.round(1.2f * density)), 0x7738BDF8);
+        bg.setColor(lightSub ? 0xF8FFFFFF : 0xF00B1220);
+        bg.setStroke(Math.max(2, Math.round(1.2f * density)), lightSub ? 0x880284C7 : 0x7738BDF8);
         historyPanel.setBackground(bg);
 
         LinearLayout top = new LinearLayout(this);
@@ -771,18 +777,20 @@ public final class ScreenTrService extends Service {
         top.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(this);
         title.setText("最近译文记录（最多 " + MAX_HISTORY + " 条）");
-        title.setTextColor(0xFF38BDF8);
+        title.setTextColor(lightSub ? 0xFF0369A1 : 0xFF38BDF8);
         title.setTextSize(14f);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView clearBtn = makeHeaderChip("清空", 0x55475569);
+        TextView clearBtn = makeHeaderChip("清空", lightSub ? 0xFFE2E8F0 : 0x55475569);
+        if (lightSub) clearBtn.setTextColor(0xFF334155);
         clearBtn.setOnClickListener(v -> {
             synchronized (history) { history.clear(); }
             refreshHistoryText();
         });
         top.addView(clearBtn);
 
-        TextView closeBtn = makeHeaderChip("关闭", 0x66EF4444);
+        TextView closeBtn = makeHeaderChip("关闭", lightSub ? 0xFFFFE4E6 : 0x66EF4444);
+        if (lightSub) closeBtn.setTextColor(0xFFBE123C);
         closeBtn.setOnClickListener(v -> hideHistoryPanel());
         top.addView(closeBtn);
         historyPanel.addView(top);
@@ -790,7 +798,7 @@ public final class ScreenTrService extends Service {
         MaxHeightScrollView sv = new MaxHeightScrollView(this);
         sv.setMaxHeightPx(Math.round(screenH * 0.55f));
         historyBodyView = new TextView(this);
-        historyBodyView.setTextColor(0xFFE2E8F0);
+        historyBodyView.setTextColor(lightSub ? 0xFF0F172A : 0xFFE2E8F0);
         historyBodyView.setTextSize(13f);
         historyBodyView.setPadding(0, Math.round(10 * density), 0, Math.round(4 * density));
         sv.addView(historyBodyView, new ViewGroup.LayoutParams(
@@ -895,13 +903,40 @@ public final class ScreenTrService extends Service {
             subtitleScroll.setMaxHeightPx(Math.round(settings.subtitleMaxHeightDp() * density));
             subtitleView.setTextSize(settings.subtitleTextSizeSp());
 
+            boolean lightSub = settings.isSubtitleLight(this);
             int alpha = Math.round((settings.subtitleBgAlphaPercent() / 100f) * 255f);
-            int bgColor = (Math.max(60, Math.min(255, alpha)) << 24) | 0x000F172A;
+            int baseRgb = lightSub ? 0x00FFFFFF : 0x000F172A;
+            int bgColor = (Math.max(60, Math.min(255, alpha)) << 24) | baseRgb;
             GradientDrawable cardBg = new GradientDrawable();
             cardBg.setCornerRadius(14f * density);
             cardBg.setColor(bgColor);
-            cardBg.setStroke(Math.max(2, Math.round(1.1f * density)), 0x5538BDF8);
+            cardBg.setStroke(Math.max(2, Math.round(1.1f * density)), lightSub ? 0x880284C7 : 0x5538BDF8);
             subtitleCard.setBackground(cardBg);
+
+            subtitleView.setTextColor(lightSub ? 0xFF0F172A : 0xFFF8FAFC);
+            if (subtitleDragHandle != null) {
+                String zTag = activeManualRegion(activePkgKey()) != null ? " · 框选区" : "";
+                subtitleDragHandle.setText("━━ " + engineShortName(settings.engine()) + zTag);
+                subtitleDragHandle.setTextColor(lightSub ? 0xFF475569 : 0x99CBD5E1);
+            }
+            if (subtitleRefineBtn != null) {
+                subtitleRefineBtn.setTextColor(lightSub ? 0xFF0369A1 : 0xFFF1F5F9);
+                if (subtitleRefineBtn.getBackground() instanceof GradientDrawable) {
+                    ((GradientDrawable) subtitleRefineBtn.getBackground()).setColor(lightSub ? 0xFFE0F2FE : 0x5538BDF8);
+                }
+            }
+            if (subtitleLockBtn != null) {
+                subtitleLockBtn.setTextColor(lightSub ? 0xFF334155 : 0xFFF1F5F9);
+                if (subtitleLockBtn.getBackground() instanceof GradientDrawable) {
+                    ((GradientDrawable) subtitleLockBtn.getBackground()).setColor(lightSub ? 0xFFE2E8F0 : 0x4464748B);
+                }
+            }
+            if (subtitleCloseBtn != null) {
+                subtitleCloseBtn.setTextColor(lightSub ? 0xFFBE123C : 0xFFF1F5F9);
+                if (subtitleCloseBtn.getBackground() instanceof GradientDrawable) {
+                    ((GradientDrawable) subtitleCloseBtn.getBackground()).setColor(lightSub ? 0xFFFFE4E6 : 0x44EF4444);
+                }
+            }
 
             boolean locked = settings.subtitleLocked();
             subtitleHeader.setVisibility(locked ? View.GONE : View.VISIBLE);
