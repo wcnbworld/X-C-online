@@ -153,14 +153,15 @@ final class GameTrTextLayout {
 
     private static boolean vertical(Line a,Line b) {
         String prev=a.text, next=b.text;
-        if(LIST_OR_SPEAKER.matcher(next).matches() || OPTION.matcher(next).matches() || CONTROL.matcher(next).matches()) return false;
+        boolean unclosedQuote = (countChar(prev, '"') % 2 == 1) || (prev.startsWith("\"") && !prev.endsWith("\""));
+        if(OPTION.matcher(next).matches() || CONTROL.matcher(next).matches()) return false;
+        if(!unclosedQuote && LIST_OR_SPEAKER.matcher(next).matches()) return false;
         if(OPTION.matcher(prev).matches()) return false;
         if(shouldDeHyphenate(prev,next) || speaker(a,b)) return true;
         if(END_PUNCT.matcher(prev).find()) return false;
         if(CONTINUES.matcher(prev).matches()) return true;
         if(menu(prev) || menu(next) && !STARTS_LETTER.matcher(next).matches()) return false;
         boolean bothAllCaps = isAllCapsText(prev) && isAllCapsText(next) && wordCount(prev) >= 2;
-        boolean unclosedQuote = (countChar(prev, '"') % 2 == 1) || (prev.startsWith("\"") && !prev.endsWith("\""));
         return STARTS_LETTER.matcher(next).matches() || prev.endsWith(",") || bothAllCaps || unclosedQuote ||
             (!isStandaloneButton(prev) && !isStandaloneButton(next) && wordCount(prev)>=2);
     }
