@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <algorithm>
+#include <cctype>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -15,18 +16,35 @@ namespace {
 
 std::mutex g_err_mu;
 std::string g_last_error;
+std::string g_last_warn;
 bool g_backend_ready = false;
+
+bool is_blank(const std::string &s) {
+    for (unsigned char c : s) {
+        if (!std::isspace(c)) return false;
+    }
+    return true;
+}
+
+void clear_errors() {
+    std::lock_guard<std::mutex> lock(g_err_mu);
+    g_last_error.clear();
+    g_last_warn.clear();
+}
 
 void set_last_error(const std::string &msg) {
     std::lock_guard<std::mutex> lock(g_err_mu);
     g_last_error = msg;
 }
 
-void append_log_error(const char *text) {
+void append_log(std::string &dst, const char *text) {
     if (!text) return;
+    std::string s(text);
+    if (is_blank(s)) return;
     std::lock_guard<std::mutex> lock(g_err_mu);
-    if (g_last_error.size() < 800) {
-        g_last_error += text;
+    if (dst.size() < 900) {
+        if (!dst.empty() && dst.back() != '\n') dst += '\n';
+        dst += s;
     }
 }
 
@@ -34,14 +52,29 @@ void llama_log_cb(enum ggml_log_level level, const char *text, void *) {
     if (!text) return;
     if (level == GGML_LOG_LEVEL_ERROR) {
         LOGE("%s", text);
-        append_log_error(text);
+        append_log(g_last_error, text);
+    } else if (level == GGML_LOG_LEVEL_WARN) {
+        append_log(g_last_warn, text);
     }
+}
+
+std::string build_diag_error(const char *stage) {
+    std::lock_guard<std::mutex> lock(g_err_mu);
+    if (!is_blank(g_last_error)) {
+        return std::string("[") + stage + "] " + g_last_error;
+    }
+    if (!is_blank(g_last_warn)) {
+        return std::string("[") + stage + " warn] " + g_last_warn;
+    }
+    return std::string("[") + stage + "] returned null (backends=" +
+        std::to_string(ggml_backend_reg_count()) + ")";
 }
 
 struct LlamaCtx {
     llama_model *model = nullptr;
     llama_context *ctx = nullptr;
     int n_threads = 4;
+    uint32_t n_batch = 256;
 };
 
 std::string jstr(JNIEnv *env, jstring s) {
@@ -112,7 +145,7 @@ extern "C" {
 JNIEXPORT jlong JNICALL
 Java_com_requiem_gametr_XcLlamaJni_nativeLoadModel(
         JNIEnv *env, jclass, jstring path, jint nCtx, jint nThreads) {
-    set_last_error("");
+    clear_errors();
     if (!g_backend_ready) {
         llama_log_set(llama_log_cb, nullptr);
         llama_backend_init();
@@ -131,29 +164,34 @@ Java_com_requiem_gametr_XcLlamaJni_nativeLoadModel(
     mp.n_gpu_layers = 0;
     h->model = llama_model_load_from_file(model_path.c_str(), mp);
     if (!h->model) {
-        if (g_last_error.empty()) {
-            set_last_error("llama_model_load_from_file returned null");
-        }
+        set_last_error(build_diag_error("load_model"));
         delete h;
         return 0;
     }
 
-    llama_context_params cp = llama_context_default_params();
-    cp.n_ctx = static_cast<uint32_t>(nCtx >= 256 ? nCtx : 1024);
-    cp.n_batch = cp.n_ctx;
-    cp.n_threads = h->n_threads;
-    cp.n_threads_batch = h->n_threads;
-    h->ctx = llama_init_from_model(h->model, cp);
-    if (!h->ctx) {
-        if (g_last_error.empty()) {
-            set_last_error("llama_init_from_model returned null");
+    const uint32_t target_ctx = static_cast<uint32_t>(nCtx >= 256 ? nCtx : 768);
+    const uint32_t candidates[] = { target_ctx, 512, 384 };
+    for (uint32_t try_ctx : candidates) {
+        if (try_ctx > target_ctx) continue;
+        llama_context_params cp = llama_context_default_params();
+        cp.n_ctx = try_ctx;
+        cp.n_batch = std::min<uint32_t>(256, try_ctx);
+        cp.n_ubatch = cp.n_batch;
+        cp.n_threads = h->n_threads;
+        cp.n_threads_batch = h->n_threads;
+        h->ctx = llama_init_from_model(h->model, cp);
+        if (h->ctx) {
+            h->n_batch = cp.n_batch;
+            LOGI("loaded model: %s (ctx=%u, batch=%u, threads=%d)",
+                 model_path.c_str(), cp.n_ctx, cp.n_batch, h->n_threads);
+            return reinterpret_cast<jlong>(h);
         }
-        llama_model_free(h->model);
-        delete h;
-        return 0;
     }
-    LOGI("loaded model: %s (ctx=%u, threads=%d)", model_path.c_str(), cp.n_ctx, h->n_threads);
-    return reinterpret_cast<jlong>(h);
+
+    set_last_error(build_diag_error("init_ctx"));
+    llama_model_free(h->model);
+    delete h;
+    return 0;
 }
 
 JNIEXPORT jstring JNICALL
@@ -200,10 +238,14 @@ Java_com_requiem_gametr_XcLlamaJni_nativeComplete(
     llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
 
     const int64_t t0 = llama_time_us();
-    llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
-    if (llama_decode(h->ctx, batch) != 0) {
-        llama_sampler_free(smpl);
-        return env->NewStringUTF("{\"text\":\"\",\"error\":\"prompt decode failed\"}");
+    const size_t chunk = std::max<size_t>(1, h->n_batch);
+    for (size_t pos = 0; pos < tokens.size(); pos += chunk) {
+        int32_t n_eval = static_cast<int32_t>(std::min(chunk, tokens.size() - pos));
+        llama_batch batch = llama_batch_get_one(tokens.data() + pos, n_eval);
+        if (llama_decode(h->ctx, batch) != 0) {
+            llama_sampler_free(smpl);
+            return env->NewStringUTF("{\"text\":\"\",\"error\":\"prompt decode failed\"}");
+        }
     }
     const int64_t t1 = llama_time_us();
 

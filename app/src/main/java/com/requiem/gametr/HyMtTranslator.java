@@ -202,13 +202,14 @@ final class HyMtTranslator {
         close();
         int cores = Runtime.getRuntime().availableProcessors();
         int threads = Math.max(2, Math.min(4, cores / 2));
-        long handle = XcLlamaJni.nativeLoadModel(path, 1024, threads);
+        long handle = XcLlamaJni.nativeLoadModel(path, 768, threads);
         if (handle <= 0L) {
             String detail = "";
             try { detail = XcLlamaJni.nativeGetLastError(); } catch (Throwable ignored) { }
             if (detail != null) detail = detail.trim();
+            long mb = f.length() / (1024L * 1024L);
             throw new IllegalStateException(
-                "Hy-MT3 加载失败" + (detail == null || detail.isEmpty() ? "" : "：" + detail)
+                "Hy-MT3 加载失败（" + mb + "MB）" + (detail == null || detail.isEmpty() ? "：无底层日志" : "：" + detail)
             );
         }
         modelHandle = handle;
