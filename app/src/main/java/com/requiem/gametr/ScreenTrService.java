@@ -190,7 +190,7 @@ public final class ScreenTrService extends Service {
                     && lastHideAt > 0 && now > lastHideAt) {
                 subtitleCard.setVisibility(View.GONE);
             }
-            main.postDelayed(this, 450L);
+            main.postDelayed(this, busy || paused ? 450L : 220L);
         }
     };
 
@@ -1064,7 +1064,7 @@ public final class ScreenTrService extends Service {
             }
         }
         GameTrHotZone hz = hotZoneFor(pkgKey);
-        boolean tryHotZone = settings.adaptiveHotZone() && !forced && !sceneCut && hz.hasActiveZone();
+        boolean tryHotZone = settings.adaptiveHotZone() && (forced || !sceneCut) && hz.hasActiveZone();
         if (tryHotZone) {
             GameTrHotZone.NormRect nr = hz.activeZone();
             if (nr != null) {
@@ -1087,7 +1087,7 @@ public final class ScreenTrService extends Service {
                             fastScan.rawLines.set(i, new GameTrTextLayout.Line(
                                 l.text, l.left + cx, l.top + cy, l.right + cx, l.bottom + cy));
                         }
-                        fastScan = applyRegionFilter(fastScan, changedCells, false, false, fw, fh);
+                        fastScan = applyRegionFilter(fastScan, changedCells, false, forced, fw, fh);
                         if (fastScan.text != null && !fastScan.text.isEmpty()) {
                             hotZoneFastStreak++;
                             return fastScan;
@@ -1138,11 +1138,24 @@ public final class ScreenTrService extends Service {
         settings.setHotZoneForPkg(pkgKey, hz.serialize());
     }
 
-    private long requiredSettleMs(String text) {
-        if (text == null || text.isEmpty()) return 700L;
-        if (GameTrOfflineText.hasSentenceEnd(text)) return 350L;
-        if (GameTrOfflineText.lookupUiTerm(text) != null) return 350L;
-        return 700L;
+    static long requiredSettleMs(String text) {
+        if (GameTrOfflineText.hasSentenceEnd(text)) return 140L;
+        if (GameTrOfflineText.lookupUiTerm(text) != null) return 80L;
+        return 320L;
+    }
+
+    private void queuePending(String english, Rect bounds, long started, long now) {
+        pendingBounds = new Rect(bounds);
+        pendingStart = started;
+        pendingOcrMs = now - started;
+        pendingLastSeenMs = now;
+        pendingEnglish = english;
+        // Recheck the latest frame at the deadline so typewriter extensions can supersede this text.
+        main.post(() -> {
+            if (!running || paused || pendingEnglish.isEmpty() || pendingLastSeenMs != now) return;
+            main.removeCallbacks(pollTask);
+            main.postAtTime(pollTask, now + requiredSettleMs(english));
+        });
     }
 
     private void flushPendingIfReady(boolean forced) {
@@ -1179,104 +1192,88 @@ public final class ScreenTrService extends Service {
             renderSubtitle(partial, english, bounds, false, seq, status);
         });
         Map<String, String> glossary = settings.glossaryMap();
-        String cached = forced ? null : store.get(engine, english);
-        String translated;
-        boolean hitCache = cached != null;
-        boolean fallbackUsed = false;
-        if (hitCache) {
-            translated = cached;
-        } else {
+        boolean local = !TrSettings.ENGINE_ONLINE.equals(engine);
+        FallbackPolicy policy = settings.fallbackPolicy();
+        String cacheKey = local ? engine + ":" + policy.name() : engine;
+        String translated = forced ? null : store.get(cacheKey, english);
+        boolean hitCache = translated != null;
+        String timing = "缓存命中";
+        String tag = engineShortName(engine) + (local ? " · " + policy.label : "");
+        if (!hitCache) {
             boolean keepNames = settings.preserveProperNouns();
+            Throwable failure = null;
             try {
-                if (TrSettings.ENGINE_HYMT.equals(engine)) {
-                    if (localLlm != null) localLlm.close();
-                    translated = hyMt.translate(english, settings.customGgufPath(), glossary, keepNames, run);
-                    if ((translated == null || translated.isEmpty()
-                            || GameTrOfflineText.isPromptLeak(translated)
-                            || GameTrOfflineText.isGarbledTranslation(english, translated))
-                            && online != null) {
-                        translated = online.translateFallback(english, settings, glossary, keepNames);
-                        fallbackUsed = true;
-                    }
-                } else if (TrSettings.ENGINE_QWEN.equals(engine)) {
-                    if (hyMt != null) hyMt.close();
-                    translated = localLlm.translate(english, settings.customModelPath(), glossary, keepNames, run);
-                    if ((translated == null || translated.isEmpty()
-                            || GameTrOfflineText.isPromptLeak(translated)
-                            || GameTrOfflineText.isGarbledTranslation(english, translated))
-                            && online != null) {
-                        translated = online.translateFallback(english, settings, glossary, keepNames);
-                        fallbackUsed = true;
-                    }
-                } else if (TrSettings.ENGINE_CUSTOM.equals(engine)) {
-                    String cp = settings.customImportedPath();
-                    if (cp.isEmpty() || !new File(cp).isFile()) {
-                        throw new IllegalStateException("请先在「模型与接口」导入本地 .gguf 或 .task 模型");
-                    }
-                    if (TrSettings.isGgufPath(cp)) {
-                        if (localLlm != null) localLlm.close();
-                        translated = hyMt.translate(english, cp, glossary, keepNames, run);
-                    } else {
-                        if (hyMt != null) hyMt.close();
-                        translated = localLlm.translate(english, cp, glossary, keepNames, run);
-                    }
-                    if ((translated == null || translated.isEmpty()
-                            || GameTrOfflineText.isPromptLeak(translated)
-                            || GameTrOfflineText.isGarbledTranslation(english, translated))
-                            && online != null) {
-                        translated = online.translateFallback(english, settings, glossary, keepNames);
-                        fallbackUsed = true;
-                    }
-                } else {
+                if (!local) {
                     translated = online.translate(english, settings, glossary, run);
-                }
-            } catch (Throwable ex) {
-                if (seq != reqSeq.get()) return;
-                String errMsg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-                liveStatus = "翻译异常：" + errMsg;
-                if ((TrSettings.ENGINE_HYMT.equals(engine)
-                        || TrSettings.ENGINE_QWEN.equals(engine)
-                        || TrSettings.ENGINE_CUSTOM.equals(engine))
-                        && online != null) {
-                    try {
-                        translated = online.translateFallback(english, settings, glossary, keepNames);
-                        fallbackUsed = true;
-                    } catch (Throwable fbEx) {
-                        showTransientNotice("[" + engineShortName(engine) + " 异常] " + errMsg, bounds, seq);
-                        return;
-                    }
+                } else if (TrSettings.ENGINE_HYMT.equals(engine)) {
+                    localLlm.close();
+                    translated = hyMt.translate(english, settings.customGgufPath(), glossary, keepNames, run);
+                } else if (TrSettings.ENGINE_QWEN.equals(engine)) {
+                    hyMt.close();
+                    translated = localLlm.translate(english, settings.customModelPath(), glossary, keepNames, run);
                 } else {
-                    showTransientNotice("[" + engineShortName(engine) + " 异常] " + errMsg, bounds, seq);
-                    return;
+                    String path = settings.customImportedPath();
+                    if (path.isEmpty() || !new File(path).isFile()) {
+                        throw new IllegalStateException("请先导入本地模型");
+                    }
+                    if (TrSettings.isGgufPath(path)) {
+                        localLlm.close();
+                        translated = hyMt.translate(english, path, glossary, keepNames, run);
+                    } else {
+                        hyMt.close();
+                        translated = localLlm.translate(english, path, glossary, keepNames, run);
+                    }
                 }
+            } catch (Exception | LinkageError ex) {
+                failure = ex;
+            }
+            if (seq != reqSeq.get() || !engine.equals(settings.engine())) return;
+            timing = (local ? "本地 " : "在线 ") + run.details(SystemClock.uptimeMillis() - run.started);
+            String reason = local ? policy.reason(english, translated, failure != null) : null;
+            if (reason != null && policy == settings.fallbackPolicy()) {
+                long networkStart = SystemClock.uptimeMillis();
+                liveStatus = tag + " · " + reason + "，在线兜底中";
+                try {
+                    String result = online.translateFallback(english, settings, glossary, keepNames);
+                    if (result == null || result.isEmpty() || GameTrOfflineText.isPromptLeak(result)) {
+                        throw new IllegalStateException("在线无有效输出");
+                    }
+                    translated = result;
+                    failure = null;
+                    tag = engineShortName(engine) + " → 在线兜底（" + reason + "）";
+                } catch (Exception ex) {
+                    if (translated == null || translated.isEmpty() || GameTrOfflineText.isPromptLeak(translated)) {
+                        failure = ex;
+                    }
+                    tag += " · " + reason + "，兜底失败";
+                }
+                timing += " · 在线 " + (SystemClock.uptimeMillis() - networkStart) + "ms";
+            }
+            if (seq != reqSeq.get()) return;
+            if (failure != null || translated == null || translated.trim().isEmpty()
+                    || GameTrOfflineText.isPromptLeak(translated)) {
+                String error = failure == null ? "无有效译文" : failure.getMessage();
+                if (error == null) error = failure.getClass().getSimpleName();
+                liveStatus = tag + " · " + error + " · " + stages + timing;
+                showTransientNotice(settings.showTiming() ? liveStatus : tag + " · " + error, bounds, seq);
+                return;
+            }
+            translated = GameTrOfflineText.joinSingleParagraphTranslation(english, translated);
+            if (reason == null && (!local || !GameTrOfflineText.isGarbledTranslation(english, translated))) {
+                store.put(cacheKey, english, translated);
             }
         }
-        if (translated != null && !translated.isEmpty()) {
-            translated = GameTrOfflineText.joinSingleParagraphTranslation(english, translated);
-        }
-        if (translated != null && !translated.isEmpty() && !GameTrOfflineText.isPromptLeak(translated) && seq == reqSeq.get()) {
-            if (!hitCache && !fallbackUsed) store.put(engine, english, translated);
+        if (seq == reqSeq.get()) {
             lastEnglish = english;
             lastTranslated = translated;
             rememberRecentSource(english);
             long elapsed = SystemClock.uptimeMillis() - started;
-            String tag = hitCache ? "缓存" : (fallbackUsed ? "在线兜底" : engineShortName(engine));
             boolean hasManual = activeManualRegion(activePkgKey()) != null;
             String zoneTag = hasManual ? " · 框选区" : ((settings.adaptiveHotZone() && hotZoneFastStreak > 0) ? " · 热点区" : "");
-            String metrics = stages + (hitCache ? "缓存命中" : run.details()) + " · 共 " + elapsed + "ms";
+            String metrics = stages + timing + " · 共 " + elapsed + "ms";
             liveStatus = tag + zoneTag + " · " + metrics;
             recordHistory(tag, translated, english);
             renderSubtitle(translated, english, bounds, true, seq, tag + " · " + metrics);
-        } else if (seq == reqSeq.get()) {
-            main.post(() -> {
-                if (seq == reqSeq.get() && subtitleCard != null && (run.stream || run.timing)) {
-                    subtitleCard.setVisibility(View.GONE);
-                }
-            });
-            liveStatus = engineShortName(engine) + " 返回空结果（可点悬浮球重扫或切引擎）";
-            if (forced) {
-                showTransientNotice("[" + engineShortName(engine) + " 未输出译文，可点悬浮球重扫]", bounds, seq);
-            }
         }
     }
 
@@ -1322,7 +1319,7 @@ public final class ScreenTrService extends Service {
             buf.rewind();
             full.copyPixelsFromBuffer(buf);
             bmp = Bitmap.createBitmap(full, 0, 0, w, h);
-            full.recycle();
+            if (bmp != full) full.recycle();
         } catch (Exception ignored) {
             if (bmp != null) bmp.recycle();
             return;
@@ -1350,29 +1347,9 @@ public final class ScreenTrService extends Service {
                 }
                 if (!forced) {
                     long now = SystemClock.uptimeMillis();
-                    if (pendingEnglish.isEmpty()) {
-                        pendingEnglish = english;
-                        pendingBounds = new Rect(scan.bounds);
-                        pendingStart = started;
-                        pendingOcrMs = now - started;
-                        pendingLastSeenMs = now;
-                        return;
-                    }
-                    if (GameTrOfflineText.isPrefixExtension(pendingEnglish, english)) {
-                        pendingEnglish = english;
-                        pendingBounds = new Rect(scan.bounds);
-                        pendingStart = started;
-                        pendingOcrMs = now - started;
-                        pendingLastSeenMs = now;
-                        liveStatus = "等待文字出完…";
-                        return;
-                    }
-                    if (!GameTrOfflineText.isSameScreenText(english, pendingEnglish)) {
-                        pendingEnglish = english;
-                        pendingBounds = new Rect(scan.bounds);
-                        pendingStart = started;
-                        pendingOcrMs = now - started;
-                        pendingLastSeenMs = now;
+                    if (pendingEnglish.isEmpty() || GameTrOfflineText.isPrefixExtension(pendingEnglish, english)
+                            || !GameTrOfflineText.isSameScreenText(english, pendingEnglish)) {
+                        queuePending(english, scan.bounds, started, now);
                         return;
                     }
                     if (now - pendingLastSeenMs < requiredSettleMs(english)) {
@@ -1409,7 +1386,6 @@ public final class ScreenTrService extends Service {
             try {
                 String refined = online.translate(src, settings, settings.glossaryMap());
                 if (refined != null && !refined.isEmpty() && seq == reqSeq.get()) {
-                    store.put(settings.engine(), src, refined);
                     store.put(TrSettings.ENGINE_ONLINE, src, refined);
                     lastTranslated = refined;
                     long ms = SystemClock.uptimeMillis() - started;

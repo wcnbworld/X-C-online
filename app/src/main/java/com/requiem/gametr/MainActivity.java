@@ -510,7 +510,7 @@ public final class MainActivity extends Activity {
         qtLp.rightMargin = dp(6);
         titleRow.addView(quickThemePill, qtLp);
 
-        TextView verChip = makePill("v0.5.6", pal.accentBg, pal.accent, pal.accentBorder);
+        TextView verChip = makePill("v0.5.7", pal.accentBg, pal.accent, pal.accentBorder);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -551,7 +551,7 @@ public final class MainActivity extends Activity {
         hero.addView(badgeRow, brLp);
 
         // 2. 2x2 Visual Engine Selector Card
-        LinearLayout engCard = makeCard(col, "翻译引擎", "离线优先 · 乱码自动兜底");
+        LinearLayout engCard = makeCard(col, "翻译引擎", null);
         LinearLayout engRow1 = makeRow();
         LinearLayout qwenBox = buildEngineTile(
             TrSettings.ENGINE_QWEN, "Qwen2.5-1.5B", "推荐", pal.accentBg, pal.accent,
@@ -583,6 +583,22 @@ public final class MainActivity extends Activity {
         addWeighted(engRow2, customBox, 1f, dp(8));
         addWeighted(engRow2, onlineBox, 1f, 0);
         engCard.addView(engRow2, er2Lp);
+
+        addDivider(engCard);
+        makeSliderLabel(engCard, "本地引擎翻译失败时");
+        LinearLayout policyRow = makeRow();
+        Map<String, TextView> choices = new LinkedHashMap<>();
+        for (FallbackPolicy policy : FallbackPolicy.values()) {
+            addSegOption(policyRow, choices, policy.name(), policy.label,
+                policy == FallbackPolicy.STRICT ? 0 : dp(5), v -> {
+                    settings.setFallbackPolicy(policy);
+                    updateSegmentSelection(choices, policy.name());
+                    notifyServiceSettingsChanged();
+                });
+        }
+        engCard.addView(policyRow);
+        updateSegmentSelection(choices, settings.fallbackPolicy().name());
+        makeSliderLabel(engCard, "纯离线仅手动精翻时联网。智能兜底在无输出、推理失败或严重异常时联网，严格兜底还会检查译文质量。");
 
         // 3. Smart Recognition & Enhancement Card
         LinearLayout recCard = makeCard(col, "识别与增强", null);

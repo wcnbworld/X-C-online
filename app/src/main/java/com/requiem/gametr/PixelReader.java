@@ -61,7 +61,7 @@ final class PixelReader {
         if (disabled || lines.isEmpty()) return;
         SharedPreferences profile = "_global".equals(pkg) ? null
             : context.getSharedPreferences("pixels." + pkg, Context.MODE_PRIVATE);
-        int remaining = 5;
+        int remaining = 3;
         try {
             for (Text.TextBlock block : text.getTextBlocks()) {
                 for (Text.Line source : block.getLines()) {
@@ -70,16 +70,16 @@ final class PixelReader {
                     int index = find(lines, box);
                     if (index < 0) continue;
                     Line line = lines.get(index);
-                    boolean suspect = source.getConfidence() < .90f
+                    boolean suspect = (source.getConfidence() > 0 && source.getConfidence() < .88f)
                         || GameTrOfflineText.needsPixelRetry(line.text)
                         || line.text.matches(".*([0-9][A-Za-z]|[A-Za-z][0-9]).*");
-                    if (!suspect && line.height() > 32) continue;
+                    if (!suspect) continue;
                     if (remaining-- == 0) return;
                     open(context);
                     int preference = profile == null ? 0 : profile.getInt("contrast", 0);
                     boolean binary = preference > 0;
                     Reading best = recognize(image, box, binary);
-                    if (suspect && best.confidence < .94 && remaining > 0) {
+                    if (best.confidence < .94 && remaining > 0) {
                         remaining--;
                         Reading other = recognize(image, box, !binary);
                         double margin = Math.abs(other.confidence - best.confidence);

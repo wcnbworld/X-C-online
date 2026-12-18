@@ -719,7 +719,9 @@ final class GameTrOfflineText {
         if (text == null) return false;
         String t = text.trim();
         if (t.isEmpty()) return false;
-        char last = t.charAt(t.length() - 1);
+        int end = t.length() - 1;
+        while (end > 0 && "\"'”’)]」』".indexOf(t.charAt(end)) >= 0) end--;
+        char last = t.charAt(end);
         return last == '.' || last == '!' || last == '?' || last == '。' || last == '！' || last == '？' || last == '…';
     }
 
@@ -787,6 +789,10 @@ final class GameTrOfflineText {
     private static final Pattern ALNUM_TOKEN = Pattern.compile("[A-Za-z0-9]{2,}");
     private static final Pattern REPEAT_LOOP = Pattern.compile("(.{2,10})\\1{3,}");
 
+    static boolean hasRepetitionLoop(String text) {
+        return REPEAT_LOOP.matcher(text).find();
+    }
+
     /**
      * Detects garbled, mojibake, hallucinated-ASCII, severely truncated, or looping offline LLM translations
      * (e.g. "Wo 0dayĠè®\uFFFD划中的" or "Nao the S1TomehR%, H3FR") so caller can auto-fallback to online translation.
@@ -815,7 +821,7 @@ final class GameTrOfflineText {
             }
         }
         if (foreignMojibake >= 1) return true;
-        if (REPEAT_LOOP.matcher(zh).find()) return true;
+        if (hasRepetitionLoop(zh)) return true;
 
         int hallucinatedMixed = 0;
         int foreignAsciiWords = 0;
@@ -876,6 +882,7 @@ final class GameTrOfflineText {
     }
 
     private static final Set<String> PROPER_NOUN_STOP = new HashSet<>(java.util.Arrays.asList(
+        "pancake", "pancakes",
         "i", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
         "january", "february", "march", "april", "may", "june", "july", "august",
         "september", "october", "november", "december",

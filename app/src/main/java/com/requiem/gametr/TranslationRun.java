@@ -46,8 +46,9 @@ final class TranslationRun implements XcLlamaJni.Progress {
         return String.format(Locale.ROOT, " · %.1f Token/s", intervals * 1000.0 / decodeMs);
     }
 
-    String details() {
-        String result = "翻译 " + (SystemClock.uptimeMillis() - started) + "ms";
+    String details(long duration) {
+        String result = duration + "ms";
+        if (threads == 0 && loadMs > 0) result += " · 加载 " + loadMs + "ms";
         if (firstMs >= 0) result += " · 首段 " + firstMs + "ms";
         if (threads > 0) result += " · 加载 " + loadMs + "ms · 预填 " + prefillMs
             + "ms · 生成 " + decodeMs + "ms · " + threads + "线程" + rate(true);

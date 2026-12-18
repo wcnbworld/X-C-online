@@ -346,10 +346,12 @@ final class LocalLlmTranslator {
         if (glossaryHint.length() > 0) userMsg.append(glossaryHint).append('\n');
         userMsg.append(cleaned);
         String prompt = "<|im_start|>user\n" + userMsg + "<|im_end|>\n<|im_start|>assistant\n";
+        long loadStart = SystemClock.uptimeMillis();
         LlmInference llm = ensureEngine(customPath);
+        if (run != null) run.loadMs = SystemClock.uptimeMillis() - loadStart;
         lastUsedAt = SystemClock.uptimeMillis();
         String raw;
-        if (run != null && run.stream) {
+        if (run != null && (run.stream || run.timing)) {
             StringBuilder partial = new StringBuilder();
             raw = llm.generateResponseAsync(prompt, (chunk, done) -> {
                 partial.append(chunk);

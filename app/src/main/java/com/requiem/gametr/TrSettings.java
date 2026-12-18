@@ -195,6 +195,14 @@ final class TrSettings {
         prefs.edit().putInt("sub_bg_alpha", clamp(pct, 30, 100)).apply();
     }
 
+    FallbackPolicy fallbackPolicy() {
+        return FallbackPolicy.parse(prefs.getString("fallback_policy", ""));
+    }
+
+    void setFallbackPolicy(FallbackPolicy policy) {
+        prefs.edit().putString("fallback_policy", policy.name()).apply();
+    }
+
     boolean streaming() { return prefs.getBoolean("streaming", false); }
     void setStreaming(boolean value) { prefs.edit().putBoolean("streaming", value).apply(); }
     boolean showTiming() { return prefs.getBoolean("show_timing", false); }
