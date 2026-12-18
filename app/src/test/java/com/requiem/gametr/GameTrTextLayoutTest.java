@@ -67,4 +67,25 @@ public class GameTrTextLayoutTest {
         assertEquals("\"Chainsaw Woodcarving WHILE Juggling: A Dying Art\"",
             GameTrTextLayout.mergeBlocks(Collections.singletonList(Arrays.asList(q1, q2, q3))));
     }
+
+    @Test
+    public void keepsQuotedDialogueAcrossBlocksAndInternalColon() {
+        List<List<GameTrTextLayout.Line>> rows = Arrays.asList(
+            Collections.singletonList(line("\"Sometime in the past,", 90, 400, 350)),
+            Collections.singletonList(line("Kin seemed to diverge in", 90, 437, 380)),
+            Collections.singletonList(line("a lot of these", 90, 474, 220)),
+            Collections.singletonList(line("characteristics: ears,", 90, 511, 350)),
+            Collections.singletonList(line("tails, etc.\"", 90, 548, 195)));
+        assertEquals("\"Sometime in the past, Kin seemed to diverge in a lot of these characteristics: ears, tails, etc.\"",
+            GameTrTextLayout.mergeBlocks(rows));
+    }
+
+    @Test
+    public void recoversOnlyNearbyDigitPrefixesWithDictionaryMatch() {
+        List<GameTrTextLayout.Line> digits = Collections.singletonList(line("50", 10, 42, 30));
+        assertEquals("Sometime in the past,", GameTrTextLayout.recoverPrefix(
+            line("metime in the past,", 42, 42, 190), digits).text);
+        assertEquals("HP", GameTrTextLayout.recoverPrefix(line("HP", 42, 42, 25), digits).text);
+        assertEquals("metime", GameTrTextLayout.recoverPrefix(line("metime", 120, 42, 80), digits).text);
+    }
 }

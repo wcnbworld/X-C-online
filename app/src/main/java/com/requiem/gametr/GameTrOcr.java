@@ -41,6 +41,15 @@ final class GameTrOcr {
         boolean uncertain;
 
         Scan(Text result) {
+            List<GameTrTextLayout.Line> prefixes = new ArrayList<>();
+            for (Text.TextBlock block : result.getTextBlocks()) {
+                for (Text.Line line : block.getLines()) {
+                    Rect box = line.getBoundingBox();
+                    if (box != null && line.getText().matches("[01568]{1,2}")) {
+                        prefixes.add(new GameTrTextLayout.Line(line.getText(), box.left, box.top, box.right, box.bottom));
+                    }
+                }
+            }
             List<List<GameTrTextLayout.Line>> blocks = new ArrayList<>();
             for (Text.TextBlock block : result.getTextBlocks()) {
                 List<GameTrTextLayout.Line> blockLines = new ArrayList<>();
@@ -51,6 +60,7 @@ final class GameTrOcr {
                     Rect box = line.getBoundingBox();
                     if (box == null) continue;
                     GameTrTextLayout.Line layoutLine = new GameTrTextLayout.Line(rawLine, box.left, box.top, box.right, box.bottom);
+                    layoutLine = GameTrTextLayout.recoverPrefix(layoutLine, prefixes);
                     blockLines.add(layoutLine);
                     rawLines.add(layoutLine);
                     if (!rawLine.matches(".*[A-Za-z]{2,}.*")) continue;
@@ -225,7 +235,7 @@ final class GameTrOcr {
     }
 
     /** Masks overlay rects (subtitle bar + orb) in-place on a mutable bitmap, then runs OCR + pixel-font fusion. */
-    static Scan scanBitmap(Bitmap mutableScreen, List<Rect> overlayMasks) throws Exception {
+    static Scan scanBitmap(Bitmap mutableScreen, List<Rect> overlayMasks, PixelReader reader, android.content.Context context, String pkg) throws Exception {
         if (overlayMasks != null && !overlayMasks.isEmpty()) {
             Canvas canvas = new Canvas(mutableScreen);
             Paint paint = new Paint();
@@ -234,7 +244,14 @@ final class GameTrOcr {
                 if (r != null && !r.isEmpty()) canvas.drawRect(r, paint);
             }
         }
-        Scan scan = read(mutableScreen);
+        Text detected = Tasks.await(client().process(InputImage.fromBitmap(mutableScreen, 0)), 4, TimeUnit.SECONDS);
+        Scan scan = new Scan(detected);
+        reader.refine(context, pkg, mutableScreen, detected, scan.rawLines);
+        if (!scan.rawLines.isEmpty()) {
+            Scan refined = new Scan(scan.rawLines);
+            refined.uncertain |= scan.uncertain;
+            scan = refined;
+        }
         if (!scan.text.isEmpty() && (scan.uncertain || GameTrOfflineText.needsPixelRetry(scan.text))) {
             Scan squeezed = pixelSqueeze(mutableScreen);
             scan = fuseBest(scan, squeezed);

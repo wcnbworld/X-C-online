@@ -89,6 +89,19 @@ final class GameTrTextLayout {
         }
     }
 
+    static Line recoverPrefix(Line line, List<Line> prefixes) {
+        for (Line prefix : prefixes) {
+            int gap = line.left - prefix.right;
+            if (gap < -2 || gap > line.height() * .45f || !sameRow(prefix, line)) continue;
+            String joined = prefix.text + line.text;
+            String fixed = GameTrOfflineText.fixOcrNoise(joined);
+            if (!fixed.matches("[A-Za-z].*") || fixed.matches(".*[0-9].*")) continue;
+            return new Line(fixed, prefix.left, Math.min(line.top, prefix.top),
+                line.right, Math.max(line.bottom, prefix.bottom));
+        }
+        return line;
+    }
+
     static String mergeBlocks(List<List<Line>> blocks) {
         if(blocks==null) return "";
         List<Line> all=new ArrayList<>();
@@ -143,7 +156,7 @@ final class GameTrTextLayout {
             if(sameRow(a,b) || gap < -h*.25f || gap>h*2.30f || Math.min(a.height(),b.height())<h*.55f) continue;
             int offset=Math.min(Math.abs(a.left-b.left),Math.abs(a.left+a.right-b.left-b.right)/2);
             if(offset>h*2.0f || Math.min(a.right,b.right)<=Math.max(a.left,b.left)) continue;
-            if(!vertical(a,b)) continue;
+            if(!vertical(p,b)) continue;
             int weight=offset+Math.abs(gap);
             if(weight<score){best=p;score=weight;}
         }
@@ -151,11 +164,18 @@ final class GameTrTextLayout {
         else best.append(b);
     }
 
-    private static boolean vertical(Line a,Line b) {
+    private static boolean vertical(Paragraph paragraph, Line b) {
+        Line a = paragraph.tail;
         String prev=a.text, next=b.text;
-        boolean unclosedQuote = (countChar(prev, '"') % 2 == 1) || (prev.startsWith("\"") && !prev.endsWith("\""));
+        String body = paragraph.body.toString();
+        boolean unclosedQuote = countChar(body, '"') % 2 == 1
+            || body.lastIndexOf('“') > body.lastIndexOf('”');
         if(OPTION.matcher(next).matches() || CONTROL.matcher(next).matches()) return false;
-        if(!unclosedQuote && LIST_OR_SPEAKER.matcher(next).matches()) return false;
+        if (LIST_OR_SPEAKER.matcher(next).matches()) {
+            boolean continuation = unclosedQuote && Character.isLetter(next.charAt(0))
+                || Character.isLowerCase(next.charAt(0)) && CONTINUES.matcher(prev).matches();
+            if (!continuation) return false;
+        }
         if(OPTION.matcher(prev).matches()) return false;
         if(shouldDeHyphenate(prev,next) || speaker(a,b)) return true;
         if(END_PUNCT.matcher(prev).find()) return false;

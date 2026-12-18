@@ -75,7 +75,8 @@ public final class ScreenTrService extends Service {
 
     private static final String CHANNEL_ID = "xc_gametr_capture";
     private static final int NOTIF_ID = 1001;
-    private static final int MAX_CAPTURE_DIM = 1280;
+    private static final int MAX_CAPTURE_DIM = 1920;
+    private final PixelReader pixelReader = new PixelReader();
     private static final long QWEN_IDLE_RELEASE_MS = 45_000L;
     private static final long HYMT_IDLE_RELEASE_MS = 120_000L;
     private static final int MAX_HISTORY = 20;
@@ -1025,7 +1026,7 @@ public final class ScreenTrService extends Service {
                     Rect shifted = new Rect(r.left - cx, r.top - cy, r.right - cx, r.bottom - cy);
                     if (shifted.intersect(0, 0, cw, ch)) localMasks.add(shifted);
                 }
-                GameTrOcr.Scan manualScan = GameTrOcr.scanBitmap(crop, localMasks);
+                GameTrOcr.Scan manualScan = GameTrOcr.scanBitmap(crop, localMasks, pixelReader, this, pkgKey);
                 if (!manualScan.bounds.isEmpty()) {
                     manualScan.bounds.offset(cx, cy);
                 }
@@ -1055,7 +1056,7 @@ public final class ScreenTrService extends Service {
                         Rect shifted = new Rect(r.left - cx, r.top - cy, r.right - cx, r.bottom - cy);
                         if (shifted.intersect(0, 0, cw, ch)) localMasks.add(shifted);
                     }
-                    GameTrOcr.Scan fastScan = GameTrOcr.scanBitmap(crop, localMasks);
+                    GameTrOcr.Scan fastScan = GameTrOcr.scanBitmap(crop, localMasks, pixelReader, this, pkgKey);
                     if (fastScan.text != null && !fastScan.text.isEmpty()) {
                         fastScan.bounds.offset(cx, cy);
                         for (int i = 0; i < fastScan.rawLines.size(); i++) {
@@ -1076,7 +1077,7 @@ public final class ScreenTrService extends Service {
         }
         // Full-frame OCR (either initial learning, scene cut, or hot-zone miss fallback)
         hotZoneFastStreak = 0;
-        GameTrOcr.Scan fullScan = GameTrOcr.scanBitmap(frameBitmap, masks);
+        GameTrOcr.Scan fullScan = GameTrOcr.scanBitmap(frameBitmap, masks, pixelReader, this, pkgKey);
         fullScan = applyRegionFilter(fullScan, changedCells, sceneCut, forced, fw, fh);
         if (settings.adaptiveHotZone() && fullScan.text != null && !fullScan.text.isEmpty() && !fullScan.bounds.isEmpty()) {
             learnHotZoneFromHit(frameBitmap, fullScan.bounds, hz, pkgKey);
@@ -1483,6 +1484,7 @@ public final class ScreenTrService extends Service {
     @Override public void onDestroy() {
         running = false;
         main.removeCallbacks(pollTask);
+        pixelReader.close();
         if (online != null) online.cancel();
         if (hyMt != null) hyMt.close();
         if (localLlm != null) localLlm.close();

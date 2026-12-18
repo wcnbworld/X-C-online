@@ -1,0 +1,6 @@
+PP-OCRv5 English mobile recognition model, PaddleOCR (Apache 2.0).
+ONNX conversion distributed by RapidAI/RapidOCR v3.10.0.
+https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/en_PP-OCRv5_rec_mobile.onnx
+Original SHA256 c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8
+Modified for X-C GameTR by fitting linear_8.w_0 on synthetic pixel-font words.
+See training/fit_pixels.py.
