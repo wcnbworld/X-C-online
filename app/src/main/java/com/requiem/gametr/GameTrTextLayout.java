@@ -160,7 +160,7 @@ final class GameTrTextLayout {
         if(CONTINUES.matcher(prev).matches()) return true;
         if(menu(prev) || menu(next) && !STARTS_LETTER.matcher(next).matches()) return false;
         boolean bothAllCaps = isAllCapsText(prev) && isAllCapsText(next) && wordCount(prev) >= 2;
-        boolean unclosedQuote = (countChar(prev, '"') % 2 == 1) || (prev.startsWith(""") && !prev.endsWith("""));
+        boolean unclosedQuote = (countChar(prev, '"') % 2 == 1) || (prev.startsWith("\"") && !prev.endsWith("\""));
         return STARTS_LETTER.matcher(next).matches() || prev.endsWith(",") || bothAllCaps || unclosedQuote ||
             (!isStandaloneButton(prev) && !isStandaloneButton(next) && wordCount(prev)>=2);
     }
