@@ -11,6 +11,7 @@ import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
@@ -503,7 +504,7 @@ public final class MainActivity extends Activity {
         qtLp.rightMargin = dp(6);
         titleRow.addView(quickThemePill, qtLp);
 
-        TextView verChip = makePill("v0.5.2", pal.accentBg, pal.accent, pal.accentBorder);
+        TextView verChip = makePill("v0.5.3", pal.accentBg, pal.accent, pal.accentBorder);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -1246,13 +1247,76 @@ public final class MainActivity extends Activity {
 
         row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        TextView stateChip = makePill(
+            checked ? "开" : "关",
+            checked ? pal.emeraldBg : pal.surfaceBg,
+            checked ? pal.emeraldText : pal.textMuted,
+            checked ? pal.emeraldBorder : pal.surfaceBorder
+        );
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        scLp.rightMargin = dp(8);
+        row.addView(stateChip, scLp);
+
         Switch sw = new Switch(this);
+        sw.setTrackDrawable(makeHighContrastTrackDrawable());
+        sw.setThumbDrawable(makeHighContrastThumbDrawable());
+        sw.setShowText(false);
+        sw.setSwitchMinWidth(dp(48));
         sw.setChecked(checked);
-        sw.setOnCheckedChangeListener((b, c) -> onChange.accept(c));
+        sw.setOnCheckedChangeListener((b, c) -> {
+            stateChip.setText(c ? "开" : "关");
+            stateChip.setTextColor(c ? pal.emeraldText : pal.textMuted);
+            stateChip.setBackground(makeRoundedDrawable(
+                c ? pal.emeraldBg : pal.surfaceBg,
+                c ? pal.emeraldBorder : pal.surfaceBorder,
+                14
+            ));
+            onChange.accept(c);
+        });
         row.addView(sw);
 
         parent.addView(row, matchWrap());
         return sw;
+    }
+
+    private StateListDrawable makeHighContrastTrackDrawable() {
+        GradientDrawable on = new GradientDrawable();
+        on.setShape(GradientDrawable.RECTANGLE);
+        on.setCornerRadius(dpf(14));
+        on.setSize(dp(48), dp(26));
+        on.setColor(0xFF10B981); // Vivid emerald green for ON
+
+        GradientDrawable off = new GradientDrawable();
+        off.setShape(GradientDrawable.RECTANGLE);
+        off.setCornerRadius(dpf(14));
+        off.setSize(dp(48), dp(26));
+        off.setColor(isLight ? 0xFFCBD5E1 : 0xFF334155); // High-contrast muted slate for OFF
+        off.setStroke(dp(1), isLight ? 0xFF94A3B8 : 0xFF64748B);
+
+        StateListDrawable sld = new StateListDrawable();
+        sld.addState(new int[] { android.R.attr.state_checked }, on);
+        sld.addState(new int[] {}, off);
+        return sld;
+    }
+
+    private StateListDrawable makeHighContrastThumbDrawable() {
+        GradientDrawable on = new GradientDrawable();
+        on.setShape(GradientDrawable.OVAL);
+        on.setSize(dp(22), dp(22));
+        on.setColor(0xFFFFFFFF);
+        on.setStroke(dp(1), 0x33059669);
+
+        GradientDrawable off = new GradientDrawable();
+        off.setShape(GradientDrawable.OVAL);
+        off.setSize(dp(22), dp(22));
+        off.setColor(isLight ? 0xFFFFFFFF : 0xFFE2E8F0);
+        off.setStroke(dp(1), isLight ? 0xFF94A3B8 : 0xFF475569);
+
+        StateListDrawable sld = new StateListDrawable();
+        sld.addState(new int[] { android.R.attr.state_checked }, on);
+        sld.addState(new int[] {}, off);
+        return sld;
     }
 
     private void addDivider(LinearLayout parent) {
