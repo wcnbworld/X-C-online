@@ -10,7 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Persistent settings for X-C GameTR standalone translator (v0.5.1). */
+/** Persistent settings for X-C GameTR standalone translator (v0.5.2). */
 final class TrSettings {
     static final String ENGINE_HYMT = "hymt";
     static final String ENGINE_QWEN = "qwen";
@@ -171,6 +171,14 @@ final class TrSettings {
         prefs.edit().putInt("sub_max_h_dp", clamp(dp, 80, 360)).apply();
     }
 
+    int subtitleWidthPercent() {
+        return clamp(prefs.getInt("sub_width_pct", 90), 55, 100);
+    }
+
+    void setSubtitleWidthPercent(int pct) {
+        prefs.edit().putInt("sub_width_pct", clamp(pct, 55, 100)).apply();
+    }
+
     int subtitleTextSizeSp() {
         return clamp(prefs.getInt("sub_text_sp", 15), 11, 24);
     }
@@ -214,6 +222,9 @@ final class TrSettings {
 
     String customImportedPath() { return prefs.getString("custom_imported_path", "").trim(); }
     void setCustomImportedPath(String v) { prefs.edit().putString("custom_imported_path", v == null ? "" : v.trim()).apply(); }
+
+    String selectedPresetId() { return prefs.getString("selected_preset_id", "hymt3-1.25bit").trim(); }
+    void setSelectedPresetId(String v) { prefs.edit().putString("selected_preset_id", v == null ? "" : v.trim()).apply(); }
 
     Set<String> whitelistPackages() {
         Set<String> saved = prefs.getStringSet("whitelist_pkgs", Collections.emptySet());

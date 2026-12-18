@@ -28,11 +28,16 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -49,7 +54,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 
-/** Redesigned 3-tab dual-theme (Light/Dark/System) dashboard for X-C GameTR (v0.5.0). */
+/** Redesigned 3-tab dual-theme (Light/Dark/System) dashboard for X-C GameTR (v0.5.2). */
 public final class MainActivity extends Activity {
     private static final int REQ_MEDIA_PROJECTION = 101;
     private static final int REQ_OVERLAY = 102;
@@ -100,14 +105,125 @@ public final class MainActivity extends Activity {
     private final Map<String, TextView> subThemeBtns = new LinkedHashMap<>();
     private final Map<String, TextView> posBtns = new LinkedHashMap<>();
     private TextView yPosLabel;
+    private TextView widthLabel;
     private TextView heightLabel;
     private TextView fontSizeLabel;
     private TextView alphaLabel;
     private Switch lockSubSwitch;
 
-    private TextView hymtStatusText;
-    private TextView qwenStatusText;
-    private TextView customStatusText;
+    private LinearLayout previewBox;
+    private TextView previewHandle;
+    private TextView previewText;
+    private TextView previewSrc;
+    private int previewSampleIdx = 0;
+    private final Map<String, TextView> previewSampleBtns = new LinkedHashMap<>();
+
+    private Spinner presetSpinner;
+    private TextView presetTagText;
+    private TextView presetDescText;
+    private TextView presetStatusText;
+    private Button presetDlBtn;
+    private Button presetTestBtn;
+    private Button presetDelBtn;
+    private boolean presetUpdating = false;
+
+    private static final class ModelPreset {
+        final String id;
+        final String label;
+        final String tag;
+        final String desc;
+        final String filename;
+        final long minBytes;
+        final boolean isGguf;
+        final String[] urls;
+        final String dlLabel;
+
+        ModelPreset(String id, String label, String tag, String desc,
+                    String filename, long minBytes, boolean isGguf, String[] urls, String dlLabel) {
+            this.id = id;
+            this.label = label;
+            this.tag = tag;
+            this.desc = desc;
+            this.filename = filename;
+            this.minBytes = minBytes;
+            this.isGguf = isGguf;
+            this.urls = urls;
+            this.dlLabel = dlLabel;
+        }
+    }
+
+    private static final ModelPreset[] MODEL_PRESETS = new ModelPreset[] {
+        new ModelPreset(
+            "hymt3-1.25bit",
+            "Hy-MT3-1.8B-1.25bit（440 MB · 推荐）",
+            "GGUF · NEON",
+            "腾讯混元超轻量专用翻译模型，STQ1_0 ARM NEON 加速，中英互译极速低内存。",
+            "Hy-MT3-1.8B-1.25bit.gguf",
+            200_000_000L,
+            true,
+            new String[] {
+                "https://hf-mirror.com/AngelSlim/Hy-MT3-1.8B-1.25bit-GGUF/resolve/main/Hy-MT3-1.8B-1.25bit.gguf",
+                "https://huggingface.co/AngelSlim/Hy-MT3-1.8B-1.25bit-GGUF/resolve/main/Hy-MT3-1.8B-1.25bit.gguf"
+            },
+            "下载 440M"
+        ),
+        new ModelPreset(
+            "qwen2.5-1.5b-task",
+            "Qwen2.5-1.5B-Instruct（1.5 GB · 精翻）",
+            "Q8 .task · GPU/CPU",
+            "MediaPipe 离线精翻模型，自动优先尝试 GPU 加速并支持 CPU 回退。",
+            "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
+            1_000_000_000L,
+            false,
+            new String[] {
+                "https://hf-mirror.com/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
+            },
+            "下载 1.5G"
+        ),
+        new ModelPreset(
+            "qwen2.5-1.5b-gguf",
+            "Qwen2.5-1.5B-Instruct Q4_K_M（986 MB）",
+            "GGUF · 通用",
+            "Qwen2.5 通用指令模型 GGUF 版，兼容 llama.cpp 4 核性能加速。",
+            "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+            500_000_000L,
+            true,
+            new String[] {
+                "https://hf-mirror.com/DhruvalLabs/Qwen2.5-1.5B-Instruct-GGUF/resolve/f91fd1125aa091f0f73bb98a98158bb35eaf601b/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+                "https://huggingface.co/DhruvalLabs/Qwen2.5-1.5B-Instruct-GGUF/resolve/f91fd1125aa091f0f73bb98a98158bb35eaf601b/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+            },
+            "下载 986M"
+        ),
+        new ModelPreset(
+            "hy-mt15-1.8b-gguf",
+            "HY-MT1.5-1.8B Q4_K_M（1.13 GB）",
+            "GGUF · 多语",
+            "腾讯混元 MT1.5 量化版，兼顾长句通顺度与多语种游戏对白。",
+            "HY-MT1.5-1.8B-Q4_K_M.gguf",
+            600_000_000L,
+            true,
+            new String[] {
+                "https://hf-mirror.com/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q4_K_M.gguf",
+                "https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q4_K_M.gguf"
+            },
+            "下载 1.1G"
+        ),
+        new ModelPreset(
+            "sakura-1.5b-gguf",
+            "Sakura-1.5B-Qwen2.5（日语 Galgame）",
+            "GGUF · 日→中",
+            "专为轻小说与日系游戏/Galgame 优化的日译中模型；若镜像未命中可直接导入本地 .gguf。",
+            "sakura-1.5b-qwen2.5-v1.0-iq4xs.gguf",
+            500_000_000L,
+            true,
+            new String[] {
+                "https://hf-mirror.com/SakuraLLM/Sakura-1.5B-Qwen2.5-v1.0-GGUF/resolve/main/sakura-1.5b-qwen2.5-v1.0-iq4xs.gguf",
+                "https://hf-mirror.com/SakuraLLM/Sakura-1.5B-Qwen2.5-v1.0-GGUF/resolve/main/sakura-1.5b-qwen2.5-v1.0-q4km.gguf",
+                "https://huggingface.co/SakuraLLM/Sakura-1.5B-Qwen2.5-v1.0-GGUF/resolve/main/sakura-1.5b-qwen2.5-v1.0-iq4xs.gguf"
+            },
+            "下载 Sakura"
+        )
+    };
     private EditText endpointInput;
     private EditText keyInput;
     private EditText modelInput;
@@ -277,6 +393,7 @@ public final class MainActivity extends Activity {
         appThemeBtns.clear();
         subThemeBtns.clear();
         posBtns.clear();
+        previewSampleBtns.clear();
         setContentView(buildRootLayout());
         selectTab(currentTab);
         updateUiState();
@@ -351,13 +468,20 @@ public final class MainActivity extends Activity {
         LinearLayout titleRow = makeRow();
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
 
+        ImageView logoView = new ImageView(this);
+        logoView.setImageResource(R.drawable.app_logo);
+        logoView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        logoLp.rightMargin = dp(10);
+        titleRow.addView(logoView, logoLp);
+
         liveDot = new View(this);
         GradientDrawable dotBg = new GradientDrawable();
         dotBg.setShape(GradientDrawable.OVAL);
         dotBg.setColor(0xFF10B981);
         liveDot.setBackground(dotBg);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
-        dotLp.rightMargin = dp(8);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotLp.rightMargin = dp(7);
         titleRow.addView(liveDot, dotLp);
 
         TextView title = new TextView(this);
@@ -379,7 +503,7 @@ public final class MainActivity extends Activity {
         qtLp.rightMargin = dp(6);
         titleRow.addView(quickThemePill, qtLp);
 
-        TextView verChip = makePill("v0.5.1", pal.accentBg, pal.accent, pal.accentBorder);
+        TextView verChip = makePill("v0.5.2", pal.accentBg, pal.accent, pal.accentBorder);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -537,6 +661,61 @@ public final class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
 
+        // 0. Live Subtitle Preview Card
+        LinearLayout prevCard = makeCard(col, "实时字幕预览", "所见即所得");
+
+        LinearLayout sampleRow = makeRow();
+        LinearLayout.LayoutParams srLp = matchWrap();
+        srLp.bottomMargin = dp(10);
+        addSegOption(sampleRow, previewSampleBtns, "0", "英文", dp(6), v -> {
+            previewSampleIdx = 0;
+            updateSubtitlePreview();
+        });
+        addSegOption(sampleRow, previewSampleBtns, "1", "日文", dp(6), v -> {
+            previewSampleIdx = 1;
+            updateSubtitlePreview();
+        });
+        addSegOption(sampleRow, previewSampleBtns, "2", "长句", 0, v -> {
+            previewSampleIdx = 2;
+            updateSubtitlePreview();
+        });
+        prevCard.addView(sampleRow, srLp);
+
+        FrameLayout stage = new FrameLayout(this);
+        GradientDrawable stageBg = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            new int[] { 0xFF1E1038, 0xFF0F172A, 0xFF1B2436 }
+        );
+        stageBg.setCornerRadius(dpf(14));
+        stageBg.setStroke(dp(1), 0x448B5CF6);
+        stage.setBackground(stageBg);
+        stage.setPadding(dp(8), dp(14), dp(8), dp(14));
+        stage.setMinimumHeight(dp(120));
+
+        previewBox = new LinearLayout(this);
+        previewBox.setOrientation(LinearLayout.VERTICAL);
+        previewBox.setPadding(dp(12), dp(8), dp(12), dp(10));
+
+        previewHandle = new TextView(this);
+        previewHandle.setTextSize(10f);
+        previewHandle.setTypeface(Typeface.DEFAULT_BOLD);
+        previewHandle.setPadding(0, 0, 0, dp(4));
+        previewBox.addView(previewHandle);
+
+        previewText = new TextView(this);
+        previewText.setLineSpacing(dpf(2), 1.0f);
+        previewBox.addView(previewText);
+
+        previewSrc = new TextView(this);
+        previewSrc.setTextSize(10.5f);
+        previewSrc.setPadding(0, dp(4), 0, 0);
+        previewBox.addView(previewSrc);
+
+        FrameLayout.LayoutParams pbLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        stage.addView(previewBox, pbLp);
+        prevCard.addView(stage, matchWrap());
+
         // 1. App & Floating Subtitle Theme Card
         LinearLayout themeCard = makeCard(col, "应用主题与悬浮窗外观", null);
 
@@ -633,6 +812,19 @@ public final class MainActivity extends Activity {
         }));
         subCard.addView(ySeek);
 
+        widthLabel = makeSliderLabel(subCard, "文本框宽度：屏幕宽 " + settings.subtitleWidthPercent() + "%");
+        SeekBar wSeek = new SeekBar(this);
+        wSeek.setMax(45);
+        wSeek.setProgress(settings.subtitleWidthPercent() - 55);
+        wSeek.setOnSeekBarChangeListener(simpleSeek(p -> {
+            int pct = p + 55;
+            widthLabel.setText("文本框宽度：屏幕宽 " + pct + "%");
+            settings.setSubtitleWidthPercent(pct);
+            notifyServiceSettingsChanged();
+            updateSubtitlePreview();
+        }));
+        subCard.addView(wSeek);
+
         heightLabel = makeSliderLabel(subCard, "最大高度：" + settings.subtitleMaxHeightDp() + " dp（正文区可独立滚动）");
         SeekBar hSeek = new SeekBar(this);
         hSeek.setMax(280);
@@ -642,6 +834,7 @@ public final class MainActivity extends Activity {
             heightLabel.setText("最大高度：" + h + " dp（正文区可独立滚动）");
             settings.setSubtitleMaxHeightDp(h);
             notifyServiceSettingsChanged();
+            updateSubtitlePreview();
         }));
         subCard.addView(hSeek);
 
@@ -654,6 +847,7 @@ public final class MainActivity extends Activity {
             fontSizeLabel.setText("字幕字号：" + sp + " sp");
             settings.setSubtitleTextSizeSp(sp);
             notifyServiceSettingsChanged();
+            updateSubtitlePreview();
         }));
         subCard.addView(fSeek);
 
@@ -666,6 +860,7 @@ public final class MainActivity extends Activity {
             alphaLabel.setText("背景不透明度：" + pct + "%");
             settings.setSubtitleBgAlphaPercent(pct);
             notifyServiceSettingsChanged();
+            updateSubtitlePreview();
         }));
         subCard.addView(aSeek);
 
@@ -675,7 +870,10 @@ public final class MainActivity extends Activity {
             "字幕下方同时显示识别原文",
             "便于核对像素游戏 OCR 识别结果",
             settings.showSource(),
-            checked -> settings.setShowSource(checked)
+            checked -> {
+                settings.setShowSource(checked);
+                updateSubtitlePreview();
+            }
         );
         addDivider(subCard);
         lockSubSwitch = addSwitchRow(
@@ -686,6 +884,7 @@ public final class MainActivity extends Activity {
             checked -> {
                 settings.setSubtitleLocked(checked);
                 notifyServiceSettingsChanged();
+                updateSubtitlePreview();
             }
         );
 
@@ -696,120 +895,115 @@ public final class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
 
-        // 1. Qwen2.5-1.5B Card
-        LinearLayout qwenCard = makeCard(col, "Qwen2.5-1.5B-Instruct", "Q8 .task");
-        qwenStatusText = new TextView(this);
-        qwenStatusText.setTextColor(pal.textSecondary);
-        qwenStatusText.setTextSize(12.5f);
-        qwenStatusText.setPadding(0, 0, 0, dp(10));
-        qwenCard.addView(qwenStatusText);
+        // 1. Unified Dropdown Preset Model Library
+        LinearLayout libCard = makeCard(col, "预设离线模型库", "下拉切换");
 
-        LinearLayout qwenBtns = makeRow();
-        Button dlQwen = makePrimaryButton("下载 1.5B", 0xFF0284C7);
-        dlQwen.setOnClickListener(v -> localLlm.startDownload(() -> main.post(this::updateUiState)));
-        Button testQwen = makeTonalButton("测试", pal.accentBg, pal.accent, pal.accentBorder);
-        testQwen.setOnClickListener(v -> {
-            Toast.makeText(this, "正在测试加载 Qwen2.5…", Toast.LENGTH_SHORT).show();
-            localLlm.runSelfTest(settings.customModelPath(), msg -> main.post(() -> {
-                ScreenTrService.liveStatus = msg;
-                updateUiState();
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
-            }));
-        });
-        Button importQwen = makeTonalButton("导入", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
-        importQwen.setOnClickListener(v -> pickLocalModel());
-        Button delQwen = makeTonalButton("删", pal.dangerBg, pal.dangerText, pal.dangerBorder);
-        delQwen.setOnClickListener(v -> {
-            settings.setCustomModelPath("");
-            localLlm.remove("", () -> main.post(this::updateUiState));
-        });
-        addWeighted(qwenBtns, dlQwen, 1.2f, dp(6));
-        addWeighted(qwenBtns, testQwen, 0.8f, dp(6));
-        addWeighted(qwenBtns, importQwen, 0.8f, dp(6));
-        addWeighted(qwenBtns, delQwen, 0.5f, 0);
-        qwenCard.addView(qwenBtns);
-
-        // 2. Hy-MT3 Card
-        LinearLayout hymtCard = makeCard(col, "Hy-MT3-1.8B-1.25bit", "GGUF · NEON");
-        hymtStatusText = new TextView(this);
-        hymtStatusText.setTextColor(pal.textSecondary);
-        hymtStatusText.setTextSize(12.5f);
-        hymtStatusText.setPadding(0, 0, 0, dp(10));
-        hymtCard.addView(hymtStatusText);
-
-        LinearLayout hymtBtns = makeRow();
-        Button dlHymt = makePrimaryButton("下载 440M", 0xFF4F46E5);
-        dlHymt.setOnClickListener(v -> hyMt.startDownload(() -> main.post(this::updateUiState)));
-        Button testHymt = makeTonalButton("测试", pal.accentBg, pal.accent, pal.accentBorder);
-        testHymt.setOnClickListener(v -> {
-            Toast.makeText(this, "正在测试加载 Hy-MT3…", Toast.LENGTH_SHORT).show();
-            hyMt.runSelfTest(settings.customGgufPath(), msg -> main.post(() -> {
-                ScreenTrService.liveStatus = msg;
-                updateUiState();
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
-            }));
-        });
-        Button importHymt = makeTonalButton("导入", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
-        importHymt.setOnClickListener(v -> pickLocalGguf());
-        Button delHymt = makeTonalButton("删", pal.dangerBg, pal.dangerText, pal.dangerBorder);
-        delHymt.setOnClickListener(v -> {
-            settings.setCustomGgufPath("");
-            hyMt.remove("", () -> main.post(this::updateUiState));
-        });
-        addWeighted(hymtBtns, dlHymt, 1.2f, dp(6));
-        addWeighted(hymtBtns, testHymt, 0.8f, dp(6));
-        addWeighted(hymtBtns, importHymt, 0.8f, dp(6));
-        addWeighted(hymtBtns, delHymt, 0.5f, 0);
-        hymtCard.addView(hymtBtns);
-
-        // 3. Custom Imported Model Card (.gguf / .task / .litertlm)
-        LinearLayout customCard = makeCard(col, "自定义导入模型", ".gguf / .task");
-        customStatusText = new TextView(this);
-        customStatusText.setTextColor(pal.textSecondary);
-        customStatusText.setTextSize(12.5f);
-        customStatusText.setPadding(0, 0, 0, dp(10));
-        customCard.addView(customStatusText);
-
-        LinearLayout customBtns = makeRow();
-        Button impCustom = makePrimaryButton("导入本地模型", 0xFF059669);
-        impCustom.setOnClickListener(v -> pickCustomModel());
-        Button testCustom = makeTonalButton("测试", pal.accentBg, pal.accent, pal.accentBorder);
-        testCustom.setOnClickListener(v -> {
-            String cp = settings.customImportedPath();
-            if (cp.isEmpty() || !new File(cp).isFile()) {
-                Toast.makeText(this, "请先导入本地 .gguf 或 .task 模型文件", Toast.LENGTH_SHORT).show();
-                return;
+        presetSpinner = new Spinner(this);
+        String[] labels = new String[MODEL_PRESETS.length];
+        int initialIdx = 0;
+        String savedId = settings.selectedPresetId();
+        for (int i = 0; i < MODEL_PRESETS.length; i++) {
+            labels[i] = MODEL_PRESETS[i].label;
+            if (MODEL_PRESETS[i].id.equals(savedId)) initialIdx = i;
+        }
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        presetSpinner.setAdapter(adapter);
+        presetSpinner.setBackground(makeRoundedDrawable(pal.inputBg, pal.surfaceBorder, 12));
+        presetSpinner.setPadding(dp(10), dp(8), dp(10), dp(8));
+        presetUpdating = true;
+        presetSpinner.setSelection(initialIdx);
+        presetUpdating = false;
+        presetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (presetUpdating) return;
+                if (position >= 0 && position < MODEL_PRESETS.length) {
+                    settings.setSelectedPresetId(MODEL_PRESETS[position].id);
+                    updatePresetCard();
+                }
             }
-            Toast.makeText(this, "正在测试自定义模型…", Toast.LENGTH_SHORT).show();
-            if (TrSettings.isGgufPath(cp)) {
-                hyMt.runSelfTest(cp, msg -> main.post(() -> {
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+        });
+        LinearLayout.LayoutParams spLp = matchWrap();
+        spLp.bottomMargin = dp(10);
+        libCard.addView(presetSpinner, spLp);
+
+        LinearLayout detailBox = new LinearLayout(this);
+        detailBox.setOrientation(LinearLayout.VERTICAL);
+        detailBox.setBackground(makeRoundedDrawable(pal.surfaceBg, pal.surfaceBorder, 12));
+        detailBox.setPadding(dp(12), dp(11), dp(12), dp(11));
+
+        LinearLayout dHead = makeRow();
+        dHead.setGravity(Gravity.CENTER_VERTICAL);
+        presetTagText = makePill("GGUF", pal.accentBg, pal.accent, pal.accentBorder);
+        dHead.addView(presetTagText);
+        detailBox.addView(dHead);
+
+        presetDescText = new TextView(this);
+        presetDescText.setTextColor(pal.textSecondary);
+        presetDescText.setTextSize(12f);
+        presetDescText.setPadding(0, dp(6), 0, dp(4));
+        detailBox.addView(presetDescText);
+
+        presetStatusText = new TextView(this);
+        presetStatusText.setTextColor(pal.textPrimary);
+        presetStatusText.setTextSize(12.5f);
+        presetStatusText.setPadding(0, 0, 0, dp(10));
+        detailBox.addView(presetStatusText);
+
+        LinearLayout pBtns = makeRow();
+        presetDlBtn = makePrimaryButton("下载", 0xFF4F46E5);
+        presetDlBtn.setOnClickListener(v -> {
+            ModelPreset mp = selectedPreset();
+            if (mp.isGguf) {
+                hyMt.startDownloadPreset(mp.urls, mp.filename, mp.minBytes, mp.label, () -> main.post(this::updateUiState));
+            } else {
+                localLlm.startDownload(() -> main.post(this::updateUiState));
+            }
+        });
+        presetTestBtn = makeTonalButton("测试", pal.accentBg, pal.accent, pal.accentBorder);
+        presetTestBtn.setOnClickListener(v -> {
+            ModelPreset mp = selectedPreset();
+            if (mp.isGguf) {
+                File f = hyMt.presetFile(mp.filename);
+                String targetPath = f.isFile() ? f.getAbsolutePath() : settings.customGgufPath();
+                Toast.makeText(this, "正在测试 " + mp.label + "…", Toast.LENGTH_SHORT).show();
+                hyMt.runSelfTest(targetPath, msg -> main.post(() -> {
                     ScreenTrService.liveStatus = msg;
                     updateUiState();
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
                 }));
             } else {
-                localLlm.runSelfTest(cp, msg -> main.post(() -> {
+                Toast.makeText(this, "正在测试 Qwen2.5 (.task)…", Toast.LENGTH_SHORT).show();
+                localLlm.runSelfTest(settings.customModelPath(), msg -> main.post(() -> {
                     ScreenTrService.liveStatus = msg;
                     updateUiState();
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
                 }));
             }
         });
-        Button delCustom = makeTonalButton("删", pal.dangerBg, pal.dangerText, pal.dangerBorder);
-        delCustom.setOnClickListener(v -> {
-            String cp = settings.customImportedPath();
-            if (!cp.isEmpty()) {
-                File f = new File(cp);
-                if (f.isFile()) f.delete();
+        presetDelBtn = makeTonalButton("删", pal.dangerBg, pal.dangerText, pal.dangerBorder);
+        presetDelBtn.setOnClickListener(v -> {
+            ModelPreset mp = selectedPreset();
+            if (mp.isGguf) {
+                hyMt.removePresetFile(mp.filename, () -> main.post(this::updateUiState));
+            } else {
+                settings.setCustomModelPath("");
+                localLlm.remove("", () -> main.post(this::updateUiState));
             }
-            settings.setCustomImportedPath("");
-            updateUiState();
-            Toast.makeText(this, "已清除自定义导入模型", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "已清理：" + mp.label, Toast.LENGTH_SHORT).show();
         });
-        addWeighted(customBtns, impCustom, 1.45f, dp(6));
-        addWeighted(customBtns, testCustom, 0.85f, dp(6));
-        addWeighted(customBtns, delCustom, 0.55f, 0);
-        customCard.addView(customBtns);
+        addWeighted(pBtns, presetDlBtn, 1.3f, dp(6));
+        addWeighted(pBtns, presetTestBtn, 0.85f, dp(6));
+        addWeighted(pBtns, presetDelBtn, 0.5f, 0);
+        detailBox.addView(pBtns);
+        libCard.addView(detailBox, matchWrap());
+
+        Button impAnyBtn = makeTonalButton("从手机本地文件导入 (.gguf / .task)", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
+        LinearLayout.LayoutParams iaLp = matchWrap();
+        iaLp.topMargin = dp(10);
+        impAnyBtn.setOnClickListener(v -> pickCustomModel());
+        libCard.addView(impAnyBtn, iaLp);
 
         // 4. Online API Card with One-Tap Presets
         LinearLayout apiCard = makeCard(col, "在线接口（OpenAI 兼容）", "一键填预设");
@@ -1390,13 +1584,11 @@ public final class MainActivity extends Activity {
 
         hyMt.refreshStatus(settings.customGgufPath());
         boolean hymtOk = hyMt.ready(settings.customGgufPath());
-        hymtStatusText.setText(hyMt.status());
         hymtCardStat.setText(hymtOk ? "● 已就绪 (440 MB)" : "○ 未下载（点模型页）");
         hymtCardStat.setTextColor(hymtOk ? pal.emeraldText : pal.textMuted);
 
         localLlm.refreshStatus(settings.customModelPath());
         boolean qwenOk = localLlm.ready(settings.customModelPath());
-        qwenStatusText.setText(localLlm.status());
         qwenCardStat.setText(qwenOk ? "● 已就绪 (1.5B/0.5B)" : "○ 未下载（支持续传）");
         qwenCardStat.setTextColor(qwenOk ? pal.emeraldText : pal.textMuted);
 
@@ -1404,13 +1596,9 @@ public final class MainActivity extends Activity {
         File cf = cp.isEmpty() ? null : new File(cp);
         boolean customOk = cf != null && cf.isFile() && cf.length() > 0L;
         if (customOk) {
-            long cmb = Math.max(1L, cf.length() / (1024L * 1024L));
-            String rt = TrSettings.isGgufPath(cp) ? "llama.cpp GGUF" : "MediaPipe .task";
-            customStatusText.setText("已导入：" + cf.getName() + "（" + cmb + " MB · " + rt + "）");
             customCardStat.setText("● " + cf.getName());
             customCardStat.setTextColor(pal.emeraldText);
         } else {
-            customStatusText.setText("未导入本地模型（支持手动导入 .gguf / .task / .litertlm）");
             customCardStat.setText("○ 未导入（点模型页）");
             customCardStat.setTextColor(pal.textMuted);
         }
@@ -1419,6 +1607,111 @@ public final class MainActivity extends Activity {
             ? ("● " + settings.apiModel())
             : "● 免 Key 免费通道");
         onlineCardStat.setTextColor(pal.accent);
+
+        updateSubtitlePreview();
+        updatePresetCard();
+    }
+
+    private ModelPreset selectedPreset() {
+        String id = settings.selectedPresetId();
+        for (ModelPreset mp : MODEL_PRESETS) {
+            if (mp.id.equals(id)) return mp;
+        }
+        return MODEL_PRESETS[0];
+    }
+
+    private void updatePresetCard() {
+        if (presetStatusText == null || presetDlBtn == null) return;
+        ModelPreset mp = selectedPreset();
+        presetTagText.setText(mp.tag);
+        presetDescText.setText(mp.desc);
+        if (mp.isGguf) {
+            if (hyMt.downloading()) {
+                presetStatusText.setText(hyMt.status());
+                presetDlBtn.setText("下载中…");
+                presetDlBtn.setEnabled(false);
+            } else if (hyMt.isPresetReady(mp.filename, mp.minBytes)) {
+                long mb = hyMt.presetFile(mp.filename).length() / (1024L * 1024L);
+                presetStatusText.setText("已就绪：" + mp.filename + "（" + mb + " MB）");
+                presetDlBtn.setText("已就绪");
+                presetDlBtn.setEnabled(false);
+            } else {
+                long pBytes = hyMt.presetPartBytes(mp.filename);
+                if (pBytes > 0L) {
+                    presetStatusText.setText("已缓存 " + (pBytes / (1024L * 1024L)) + " MB（支持断点续传）");
+                    presetDlBtn.setText("继续下载");
+                } else {
+                    presetStatusText.setText("未下载（可在线直连或本地导入 .gguf）");
+                    presetDlBtn.setText(mp.dlLabel);
+                }
+                presetDlBtn.setEnabled(true);
+            }
+        } else {
+            if (localLlm.downloading()) {
+                presetStatusText.setText(localLlm.status());
+                presetDlBtn.setText("下载中…");
+                presetDlBtn.setEnabled(false);
+            } else if (localLlm.ready(settings.customModelPath())) {
+                presetStatusText.setText(localLlm.status());
+                presetDlBtn.setText("已就绪");
+                presetDlBtn.setEnabled(false);
+            } else {
+                presetStatusText.setText(localLlm.status());
+                presetDlBtn.setText(mp.dlLabel);
+                presetDlBtn.setEnabled(true);
+            }
+        }
+    }
+
+    private void updateSubtitlePreview() {
+        if (previewBox == null || previewText == null) return;
+        updateSegmentSelection(previewSampleBtns, String.valueOf(previewSampleIdx));
+        boolean lightSub = settings.isSubtitleLight(this);
+        int alpha = Math.round((settings.subtitleBgAlphaPercent() / 100f) * 255f);
+        int baseRgb = lightSub ? 0x00FFFFFF : 0x000F172A;
+        int bgColor = (Math.max(60, Math.min(255, alpha)) << 24) | baseRgb;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dpf(12));
+        bg.setColor(bgColor);
+        bg.setStroke(Math.max(2, dp(1)), lightSub ? 0x880284C7 : 0x6638BDF8);
+        previewBox.setBackground(bg);
+
+        ViewGroup parent = (ViewGroup) previewBox.getParent();
+        int parentW = (parent != null && parent.getWidth() > 0) ? (parent.getWidth() - dp(16)) : dp(296);
+        int targetW = Math.max(dp(120), Math.round(parentW * (settings.subtitleWidthPercent() / 100f)));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) previewBox.getLayoutParams();
+        if (lp != null) {
+            lp.width = targetW;
+            previewBox.setLayoutParams(lp);
+        }
+
+        previewHandle.setVisibility(settings.subtitleLocked() ? View.GONE : View.VISIBLE);
+        String eng = settings.engine();
+        String engName = TrSettings.ENGINE_HYMT.equals(eng) ? "Hy-MT3"
+            : (TrSettings.ENGINE_QWEN.equals(eng) ? "Qwen 1.5B"
+            : (TrSettings.ENGINE_CUSTOM.equals(eng) ? "自定义模型" : "在线云端"));
+        previewHandle.setText("━━ " + engName + " · 预览");
+        previewHandle.setTextColor(lightSub ? 0xFF475569 : 0x99CBD5E1);
+
+        String[] trSamples = {
+            "你好，爱丽丝，我们出发吧！",
+            "魔晄炉的警报响了，快躲进掩体里！",
+            "如果现在放弃就太可惜了。我们好不容易才来到魔晄都市的边缘，只要再坚持一下，就能见到大家了。"
+        };
+        String[] srcSamples = {
+            "Hello Aerith, let's go!",
+            "魔晄炉の警報が鳴ってる、急いで物陰に隠れて！",
+            "It would be a waste to give up now after coming all this way to the edge of Midgar."
+        };
+        int idx = Math.max(0, Math.min(2, previewSampleIdx));
+        previewText.setText(trSamples[idx]);
+        previewText.setTextSize(settings.subtitleTextSizeSp());
+        previewText.setTextColor(lightSub ? 0xFF0F172A : 0xFFF8FAFC);
+        previewText.setMaxHeight(Math.round(dp(settings.subtitleMaxHeightDp()) * 0.65f));
+
+        previewSrc.setVisibility(settings.showSource() ? View.VISIBLE : View.GONE);
+        previewSrc.setText(srcSamples[idx]);
+        previewSrc.setTextColor(lightSub ? 0xFF475569 : 0xFF94A3B8);
     }
 
     private void requestPermissionsAndStart() {

@@ -38,6 +38,10 @@ final class HyMtTranslator {
     private volatile String status = "";
     private volatile String loadedPath = "";
     private volatile long lastUsedAt = 0L;
+    private volatile long lastLoadMs = 0L;
+    private volatile int lastPrefillMs = 0;
+    private volatile int lastDecodeMs = 0;
+    private volatile String activeDlLabel = "Hy-MT3-1.25bit";
     private long modelHandle = 0L;
 
     HyMtTranslator(Context context) {
@@ -87,28 +91,59 @@ final class HyMtTranslator {
         }
     }
 
+    File presetFile(String filename) {
+        return new File(modelDir, filename);
+    }
+
+    long presetPartBytes(String filename) {
+        File p = new File(modelDir, filename + ".part");
+        return p.isFile() ? p.length() : 0L;
+    }
+
+    boolean isPresetReady(String filename, long minBytes) {
+        File f = presetFile(filename);
+        return f.isFile() && f.length() >= minBytes;
+    }
+
+    void removePresetFile(String filename, Runnable onUpdate) {
+        if (downloading.get()) return;
+        File f = presetFile(filename);
+        if (f.getAbsolutePath().equals(loadedPath)) close();
+        if (f.isFile()) f.delete();
+        File part = new File(modelDir, filename + ".part");
+        if (part.isFile()) part.delete();
+        refreshStatus("");
+        if (onUpdate != null) onUpdate.run();
+    }
+
     void startDownload(Runnable onUpdate) {
-        if (ready("")) {
-            refreshStatus("");
+        startDownloadPreset(DOWNLOAD_URLS, MODEL_FILENAME, MIN_MODEL_BYTES, "Hy-MT3-1.25bit", onUpdate);
+    }
+
+    void startDownloadPreset(String[] urls, String filename, long minBytes, String label, Runnable onUpdate) {
+        File dst = new File(modelDir, filename);
+        if (dst.isFile() && dst.length() >= minBytes) {
+            refreshStatus(dst.getAbsolutePath());
             if (onUpdate != null) onUpdate.run();
             return;
         }
         if (!downloading.compareAndSet(false, true)) return;
-        status = "正在连接镜像下载 Hy-MT3-1.8B-1.25bit（约 440 MB）…";
+        activeDlLabel = (label == null || label.isEmpty()) ? filename : label;
+        status = "正在连接镜像下载 " + activeDlLabel + "…";
         if (onUpdate != null) onUpdate.run();
         dlExecutor.execute(() -> {
-            File tmp = new File(modelDir, MODEL_FILENAME + ".part");
+            File tmp = new File(modelDir, filename + ".part");
             try {
                 if (!modelDir.isDirectory()) modelDir.mkdirs();
                 Exception lastErr = null;
                 boolean ok = false;
-                for (String urlStr : DOWNLOAD_URLS) {
+                for (String urlStr : urls) {
                     try {
                         long expected = downloadFileResumable(urlStr, tmp, onUpdate);
-                        if (tmp.isFile() && tmp.length() >= MIN_MODEL_BYTES
+                        if (tmp.isFile() && tmp.length() >= minBytes
                                 && (expected <= 0L || tmp.length() == expected)) {
-                            if (defaultModelFile.exists()) defaultModelFile.delete();
-                            if (!tmp.renameTo(defaultModelFile)) {
+                            if (dst.exists()) dst.delete();
+                            if (!tmp.renameTo(dst)) {
                                 throw new IllegalStateException("模型文件落盘失败");
                             }
                             ok = true;
@@ -127,10 +162,10 @@ final class HyMtTranslator {
                     throw lastErr != null ? lastErr : new IllegalStateException("下载未完成");
                 }
                 downloading.set(false);
-                refreshStatus("");
+                refreshStatus(dst.getAbsolutePath());
             } catch (Exception ex) {
                 downloading.set(false);
-                status = "Hy-MT3 下载失败：" + (ex.getMessage() == null ? "请检查网络或手动导入 .gguf 文件" : ex.getMessage());
+                status = activeDlLabel + " 下载失败：" + (ex.getMessage() == null ? "请检查网络或手动导入 .gguf 文件" : ex.getMessage());
             }
             if (onUpdate != null) onUpdate.run();
         });
@@ -191,7 +226,7 @@ final class HyMtTranslator {
                 total = conn.getContentLengthLong();
                 done = 0L;
             }
-            String prefix = append ? "正在续传 Hy-MT3-1.25bit：" : "正在下载 Hy-MT3-1.25bit：";
+            String prefix = (append ? "正在续传 " : "正在下载 ") + activeDlLabel + "：";
             long lastUi = 0L;
             try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(target, append)) {
                 byte[] buf = new byte[65536];
@@ -254,14 +289,19 @@ final class HyMtTranslator {
             throw new IllegalStateException("底层库未加载：" + XcLlamaJni.getLoadError());
         }
         File f = activeModelFile(customPath);
-        if (!f.isFile() || f.length() < MIN_MODEL_BYTES) {
-            throw new IllegalStateException("请先下载或导入 Hy-MT3-1.8B-1.25bit (.gguf) 模型");
+        if (!f.isFile() || f.length() < MIN_CUSTOM_GGUF_BYTES) {
+            throw new IllegalStateException("请先下载或导入 .gguf 模型");
         }
         String path = f.getAbsolutePath();
-        if (modelHandle != 0L && path.equals(loadedPath)) return modelHandle;
+        if (modelHandle != 0L && path.equals(loadedPath)) {
+            lastLoadMs = 0L;
+            return modelHandle;
+        }
         close();
         int cores = Runtime.getRuntime().availableProcessors();
-        int threads = Math.max(4, Math.min(6, cores > 4 ? cores - 2 : cores));
+        // Pin to 4 big cores to avoid spilling onto low-clock efficiency cores on mobile SoCs.
+        int threads = Math.min(4, Math.max(2, cores));
+        long tLoad = SystemClock.uptimeMillis();
         long handle = XcLlamaJni.nativeLoadModel(path, 768, threads);
         if (handle == 0L) {
             String detail = "";
@@ -269,9 +309,10 @@ final class HyMtTranslator {
             if (detail != null) detail = detail.trim();
             long mb = f.length() / (1024L * 1024L);
             throw new IllegalStateException(
-                "Hy-MT3 加载失败（" + mb + "MB）" + (detail == null || detail.isEmpty() ? "：无底层日志" : "：" + detail)
+                "GGUF 加载失败（" + mb + "MB）" + (detail == null || detail.isEmpty() ? "：无底层日志" : "：" + detail)
             );
         }
+        lastLoadMs = Math.max(0L, SystemClock.uptimeMillis() - tLoad);
         modelHandle = handle;
         loadedPath = path;
         lastUsedAt = SystemClock.uptimeMillis();
@@ -284,8 +325,14 @@ final class HyMtTranslator {
             long t0 = SystemClock.uptimeMillis();
             try {
                 String res = translate("Hello Aerith, let's go.", customPath, java.util.Collections.emptyMap(), true);
-                long ms = SystemClock.uptimeMillis() - t0;
-                onResult.accept("测试成功（" + ms + " ms）：" + (res.isEmpty() ? "[空输出]" : res));
+                long totalMs = Math.max(0L, SystemClock.uptimeMillis() - t0);
+                long loadMs = Math.min(totalMs, lastLoadMs);
+                long inferMs = Math.max(0L, totalMs - loadMs);
+                String timing = "加载 " + loadMs + " ms + 推理 " + inferMs + " ms";
+                if (lastPrefillMs > 0 || lastDecodeMs > 0) {
+                    timing += " | prefill " + lastPrefillMs + " / decode " + lastDecodeMs;
+                }
+                onResult.accept("测试成功（" + timing + "）：" + (res.isEmpty() ? "[空输出]" : res));
             } catch (Throwable t) {
                 onResult.accept("测试失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
             }
@@ -317,6 +364,8 @@ final class HyMtTranslator {
         if (err != null && !err.isEmpty()) {
             throw new IllegalStateException("Hy-MT3 推理异常：" + err);
         }
+        lastPrefillMs = obj.optInt("promptEvalTimeMs", 0);
+        lastDecodeMs = obj.optInt("generateTimeMs", 0);
         String raw = obj.optString("text", "");
         return cleanHyMtOutput(raw);
     }

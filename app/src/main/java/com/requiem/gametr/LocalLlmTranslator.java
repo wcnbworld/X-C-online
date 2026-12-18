@@ -41,6 +41,8 @@ final class LocalLlmTranslator {
     private volatile String status = "";
     private volatile String loadedPath = "";
     private volatile long lastUsedAt = 0L;
+    private volatile long lastLoadMs = 0L;
+    private volatile String backendLabel = "CPU";
     private LlmInference engine;
 
     LocalLlmTranslator(Context context) {
@@ -261,21 +263,37 @@ final class LocalLlmTranslator {
         }
     }
 
-    /** Uses CPU backend with 256 maxTokens to prevent multi-line dialogue omission while avoiding GPU VRAM spikes. */
+    /** Tries GPU backend first for faster inference, falling back automatically to CPU if unsupported. */
     private synchronized LlmInference ensureEngine(String customPath) {
         File f = activeModelFile(customPath);
         if (!f.isFile() || f.length() <= MIN_ANY_MODEL_BYTES) {
             throw new IllegalStateException("请先下载或导入 Qwen2.5 (.task) 模型");
         }
         String path = f.getAbsolutePath();
-        if (engine != null && path.equals(loadedPath)) return engine;
+        if (engine != null && path.equals(loadedPath)) {
+            lastLoadMs = 0L;
+            return engine;
+        }
         close();
-        LlmInference.LlmInferenceOptions cpuOpts = LlmInference.LlmInferenceOptions.builder()
-            .setModelPath(path)
-            .setMaxTokens(256)
-            .setPreferredBackend(LlmInference.Backend.CPU)
-            .build();
-        engine = LlmInference.createFromOptions(appContext, cpuOpts);
+        long tLoad = SystemClock.uptimeMillis();
+        try {
+            LlmInference.LlmInferenceOptions gpuOpts = LlmInference.LlmInferenceOptions.builder()
+                .setModelPath(path)
+                .setMaxTokens(256)
+                .setPreferredBackend(LlmInference.Backend.GPU)
+                .build();
+            engine = LlmInference.createFromOptions(appContext, gpuOpts);
+            backendLabel = "GPU";
+        } catch (Throwable ignored) {
+            LlmInference.LlmInferenceOptions cpuOpts = LlmInference.LlmInferenceOptions.builder()
+                .setModelPath(path)
+                .setMaxTokens(256)
+                .setPreferredBackend(LlmInference.Backend.CPU)
+                .build();
+            engine = LlmInference.createFromOptions(appContext, cpuOpts);
+            backendLabel = "CPU";
+        }
+        lastLoadMs = Math.max(0L, SystemClock.uptimeMillis() - tLoad);
         loadedPath = path;
         lastUsedAt = SystemClock.uptimeMillis();
         return engine;
@@ -286,8 +304,11 @@ final class LocalLlmTranslator {
             long t0 = SystemClock.uptimeMillis();
             try {
                 String res = translate("Hello Aerith, let's go.", customPath, java.util.Collections.emptyMap(), true);
-                long ms = SystemClock.uptimeMillis() - t0;
-                onResult.accept("测试成功（" + ms + " ms）：" + (res == null || res.isEmpty() ? "[空输出]" : res));
+                long totalMs = Math.max(0L, SystemClock.uptimeMillis() - t0);
+                long loadMs = Math.min(totalMs, lastLoadMs);
+                long inferMs = Math.max(0L, totalMs - loadMs);
+                onResult.accept("测试成功 [" + backendLabel + "]（加载 " + loadMs + " ms + 推理 " + inferMs + " ms）："
+                    + (res == null || res.isEmpty() ? "[空输出]" : res));
             } catch (Throwable t) {
                 onResult.accept("测试失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
             }

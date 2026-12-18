@@ -274,7 +274,7 @@ public final class ScreenTrService extends Service {
             regionFilter.reset();
             rebuildVirtualDisplay();
             if (subtitleCard != null && subtitleParams != null) {
-                subtitleParams.width = Math.round(screenW * 0.90f);
+                subtitleParams.width = Math.round(screenW * (settings.subtitleWidthPercent() / 100f));
                 applySubtitleLayout(null);
             }
             if (orbView != null && orbParams != null) {
@@ -962,7 +962,7 @@ public final class ScreenTrService extends Service {
             }
             subtitleParams.gravity = gravity;
             subtitleParams.y = y;
-            subtitleParams.width = Math.round(screenW * 0.90f);
+            subtitleParams.width = Math.round(screenW * (settings.subtitleWidthPercent() / 100f));
             try {
                 wm.updateViewLayout(subtitleCard, subtitleParams);
                 subtitleCard.requestLayout();
