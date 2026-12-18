@@ -203,7 +203,7 @@ final class HyMtTranslator {
         int cores = Runtime.getRuntime().availableProcessors();
         int threads = Math.max(2, Math.min(4, cores / 2));
         long handle = XcLlamaJni.nativeLoadModel(path, 768, threads);
-        if (handle <= 0L) {
+        if (handle == 0L) {
             String detail = "";
             try { detail = XcLlamaJni.nativeGetLastError(); } catch (Throwable ignored) { }
             if (detail != null) detail = detail.trim();
