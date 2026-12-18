@@ -10,11 +10,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Persistent settings for X-C GameTR standalone translator (v0.5.0). */
+/** Persistent settings for X-C GameTR standalone translator (v0.5.1). */
 final class TrSettings {
     static final String ENGINE_HYMT = "hymt";
     static final String ENGINE_QWEN = "qwen";
-    static final String ENGINE_MLKIT = "mlkit";
+    static final String ENGINE_CUSTOM = "custom";
     static final String ENGINE_ONLINE = "online";
 
     static final String POS_AUTO = "auto";
@@ -38,12 +38,18 @@ final class TrSettings {
     }
 
     String engine() {
-        String v = prefs.getString("engine", ENGINE_MLKIT);
-        if (ENGINE_HYMT.equals(v) || ENGINE_QWEN.equals(v) || ENGINE_ONLINE.equals(v)) return v;
-        return ENGINE_MLKIT;
+        String v = prefs.getString("engine", ENGINE_QWEN);
+        if (ENGINE_HYMT.equals(v) || ENGINE_QWEN.equals(v) || ENGINE_CUSTOM.equals(v) || ENGINE_ONLINE.equals(v)) {
+            return v;
+        }
+        return ENGINE_QWEN;
     }
 
     void setEngine(String v) { prefs.edit().putString("engine", v).apply(); }
+
+    static boolean isGgufPath(String path) {
+        return path != null && path.trim().toLowerCase(Locale.ROOT).endsWith(".gguf");
+    }
 
     String appTheme() {
         String v = prefs.getString("app_theme", THEME_SYSTEM);
@@ -205,6 +211,9 @@ final class TrSettings {
 
     String customGgufPath() { return prefs.getString("custom_gguf_path", "").trim(); }
     void setCustomGgufPath(String v) { prefs.edit().putString("custom_gguf_path", v == null ? "" : v.trim()).apply(); }
+
+    String customImportedPath() { return prefs.getString("custom_imported_path", "").trim(); }
+    void setCustomImportedPath(String v) { prefs.edit().putString("custom_imported_path", v == null ? "" : v.trim()).apply(); }
 
     Set<String> whitelistPackages() {
         Set<String> saved = prefs.getStringSet("whitelist_pkgs", Collections.emptySet());

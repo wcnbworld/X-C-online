@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
     private static final int REQ_OVERLAY = 102;
     private static final int REQ_IMPORT_MODEL = 103;
     private static final int REQ_IMPORT_GGUF = 105;
+    private static final int REQ_IMPORT_CUSTOM = 106;
 
     private static final int TAB_HOME = 0;
     private static final int TAB_STYLE = 1;
@@ -62,7 +63,6 @@ public final class MainActivity extends Activity {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private TrSettings settings;
-    private MlKitTranslator mlKit;
     private HyMtTranslator hyMt;
     private LocalLlmTranslator localLlm;
 
@@ -89,7 +89,7 @@ public final class MainActivity extends Activity {
     private final Map<String, LinearLayout> engineCards = new LinkedHashMap<>();
     private TextView qwenCardStat;
     private TextView hymtCardStat;
-    private TextView mlkitCardStat;
+    private TextView customCardStat;
     private TextView onlineCardStat;
 
     private TextView hotZoneInfoText;
@@ -107,7 +107,7 @@ public final class MainActivity extends Activity {
 
     private TextView hymtStatusText;
     private TextView qwenStatusText;
-    private TextView mlkitStatusText;
+    private TextView customStatusText;
     private EditText endpointInput;
     private EditText keyInput;
     private EditText modelInput;
@@ -233,7 +233,6 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         settings = new TrSettings(this);
-        mlKit = new MlKitTranslator();
         hyMt = new HyMtTranslator(this);
         localLlm = new LocalLlmTranslator(this);
         rebuildUi();
@@ -256,7 +255,6 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        if (mlKit != null) mlKit.close();
         if (hyMt != null) hyMt.close();
         if (localLlm != null) localLlm.close();
         super.onDestroy();
@@ -381,7 +379,7 @@ public final class MainActivity extends Activity {
         qtLp.rightMargin = dp(6);
         titleRow.addView(quickThemePill, qtLp);
 
-        TextView verChip = makePill("v0.5.0", pal.accentBg, pal.accent, pal.accentBorder);
+        TextView verChip = makePill("v0.5.1", pal.accentBg, pal.accent, pal.accentBorder);
         titleRow.addView(verChip);
         hero.addView(titleRow);
 
@@ -441,17 +439,17 @@ public final class MainActivity extends Activity {
         LinearLayout engRow2 = makeRow();
         LinearLayout.LayoutParams er2Lp = matchWrap();
         er2Lp.topMargin = dp(8);
-        LinearLayout mlkitBox = buildEngineTile(
-            TrSettings.ENGINE_MLKIT, "ML Kit 极速", "30 MB", pal.neutralBg, pal.neutralText,
-            "30–80 ms 刷菜单", true
+        LinearLayout customBox = buildEngineTile(
+            TrSettings.ENGINE_CUSTOM, "自定义模型", "本地导入", pal.neutralBg, pal.neutralText,
+            "支持 .gguf / .task", true
         );
-        mlkitCardStat = (TextView) mlkitBox.getTag();
+        customCardStat = (TextView) customBox.getTag();
         LinearLayout onlineBox = buildEngineTile(
             TrSettings.ENGINE_ONLINE, "在线云端", "省流", pal.amberBg, pal.amberText,
             "自定义 API / 免 Key", false
         );
         onlineCardStat = (TextView) onlineBox.getTag();
-        addWeighted(engRow2, mlkitBox, 1f, dp(8));
+        addWeighted(engRow2, customBox, 1f, dp(8));
         addWeighted(engRow2, onlineBox, 1f, 0);
         engCard.addView(engRow2, er2Lp);
 
@@ -707,18 +705,28 @@ public final class MainActivity extends Activity {
         qwenCard.addView(qwenStatusText);
 
         LinearLayout qwenBtns = makeRow();
-        Button dlQwen = makePrimaryButton("下载 / 续传 1.5B", 0xFF0284C7);
+        Button dlQwen = makePrimaryButton("下载 1.5B", 0xFF0284C7);
         dlQwen.setOnClickListener(v -> localLlm.startDownload(() -> main.post(this::updateUiState)));
-        Button importQwen = makeTonalButton("导入 .task", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
+        Button testQwen = makeTonalButton("测试", pal.accentBg, pal.accent, pal.accentBorder);
+        testQwen.setOnClickListener(v -> {
+            Toast.makeText(this, "正在测试加载 Qwen2.5…", Toast.LENGTH_SHORT).show();
+            localLlm.runSelfTest(settings.customModelPath(), msg -> main.post(() -> {
+                ScreenTrService.liveStatus = msg;
+                updateUiState();
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            }));
+        });
+        Button importQwen = makeTonalButton("导入", pal.surfaceBg, pal.textPrimary, pal.surfaceBorder);
         importQwen.setOnClickListener(v -> pickLocalModel());
         Button delQwen = makeTonalButton("删", pal.dangerBg, pal.dangerText, pal.dangerBorder);
         delQwen.setOnClickListener(v -> {
             settings.setCustomModelPath("");
             localLlm.remove("", () -> main.post(this::updateUiState));
         });
-        addWeighted(qwenBtns, dlQwen, 1.45f, dp(6));
-        addWeighted(qwenBtns, importQwen, 0.95f, dp(6));
-        addWeighted(qwenBtns, delQwen, 0.55f, 0);
+        addWeighted(qwenBtns, dlQwen, 1.2f, dp(6));
+        addWeighted(qwenBtns, testQwen, 0.8f, dp(6));
+        addWeighted(qwenBtns, importQwen, 0.8f, dp(6));
+        addWeighted(qwenBtns, delQwen, 0.5f, 0);
         qwenCard.addView(qwenBtns);
 
         // 2. Hy-MT3 Card
@@ -754,22 +762,54 @@ public final class MainActivity extends Activity {
         addWeighted(hymtBtns, delHymt, 0.5f, 0);
         hymtCard.addView(hymtBtns);
 
-        // 3. ML Kit Card
-        LinearLayout mlCard = makeCard(col, "ML Kit 极速离线", "约 30 MB");
-        mlkitStatusText = new TextView(this);
-        mlkitStatusText.setTextColor(pal.textSecondary);
-        mlkitStatusText.setTextSize(12.5f);
-        mlkitStatusText.setPadding(0, 0, 0, dp(10));
-        mlCard.addView(mlkitStatusText);
+        // 3. Custom Imported Model Card (.gguf / .task / .litertlm)
+        LinearLayout customCard = makeCard(col, "自定义导入模型", ".gguf / .task");
+        customStatusText = new TextView(this);
+        customStatusText.setTextColor(pal.textSecondary);
+        customStatusText.setTextSize(12.5f);
+        customStatusText.setPadding(0, 0, 0, dp(10));
+        customCard.addView(customStatusText);
 
-        LinearLayout mlBtns = makeRow();
-        Button dlMl = makePrimaryButton("下载 ML Kit", 0xFF059669);
-        dlMl.setOnClickListener(v -> mlKit.startDownload(() -> main.post(this::updateUiState)));
-        Button delMl = makeTonalButton("卸载", pal.dangerBg, pal.dangerText, pal.dangerBorder);
-        delMl.setOnClickListener(v -> mlKit.remove(() -> main.post(this::updateUiState)));
-        addWeighted(mlBtns, dlMl, 1.5f, dp(8));
-        addWeighted(mlBtns, delMl, 0.7f, 0);
-        mlCard.addView(mlBtns);
+        LinearLayout customBtns = makeRow();
+        Button impCustom = makePrimaryButton("导入本地模型", 0xFF059669);
+        impCustom.setOnClickListener(v -> pickCustomModel());
+        Button testCustom = makeTonalButton("测试", pal.accentBg, pal.accent, pal.accentBorder);
+        testCustom.setOnClickListener(v -> {
+            String cp = settings.customImportedPath();
+            if (cp.isEmpty() || !new File(cp).isFile()) {
+                Toast.makeText(this, "请先导入本地 .gguf 或 .task 模型文件", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Toast.makeText(this, "正在测试自定义模型…", Toast.LENGTH_SHORT).show();
+            if (TrSettings.isGgufPath(cp)) {
+                hyMt.runSelfTest(cp, msg -> main.post(() -> {
+                    ScreenTrService.liveStatus = msg;
+                    updateUiState();
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                }));
+            } else {
+                localLlm.runSelfTest(cp, msg -> main.post(() -> {
+                    ScreenTrService.liveStatus = msg;
+                    updateUiState();
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                }));
+            }
+        });
+        Button delCustom = makeTonalButton("删", pal.dangerBg, pal.dangerText, pal.dangerBorder);
+        delCustom.setOnClickListener(v -> {
+            String cp = settings.customImportedPath();
+            if (!cp.isEmpty()) {
+                File f = new File(cp);
+                if (f.isFile()) f.delete();
+            }
+            settings.setCustomImportedPath("");
+            updateUiState();
+            Toast.makeText(this, "已清除自定义导入模型", Toast.LENGTH_SHORT).show();
+        });
+        addWeighted(customBtns, impCustom, 1.45f, dp(6));
+        addWeighted(customBtns, testCustom, 0.85f, dp(6));
+        addWeighted(customBtns, delCustom, 0.55f, 0);
+        customCard.addView(customBtns);
 
         // 4. Online API Card with One-Tap Presets
         LinearLayout apiCard = makeCard(col, "在线接口（OpenAI 兼容）", "一键填预设");
@@ -1296,7 +1336,7 @@ public final class MainActivity extends Activity {
         String eng = settings.engine();
         badgeEngine.setText(TrSettings.ENGINE_HYMT.equals(eng) ? "引擎: Hy-MT3"
             : (TrSettings.ENGINE_QWEN.equals(eng) ? "引擎: Qwen"
-            : (TrSettings.ENGINE_ONLINE.equals(eng) ? "引擎: 在线" : "引擎: MLKit")));
+            : (TrSettings.ENGINE_CUSTOM.equals(eng) ? "引擎: 自定义" : "引擎: 在线")));
 
         // Highlight active 2x2 engine tile
         for (Map.Entry<String, LinearLayout> e : engineCards.entrySet()) {
@@ -1360,10 +1400,20 @@ public final class MainActivity extends Activity {
         qwenCardStat.setText(qwenOk ? "● 已就绪 (1.5B/0.5B)" : "○ 未下载（支持续传）");
         qwenCardStat.setTextColor(qwenOk ? pal.emeraldText : pal.textMuted);
 
-        boolean mlOk = mlKit.ready();
-        mlkitStatusText.setText(mlKit.status());
-        mlkitCardStat.setText(mlOk ? "● 已就绪 (30 MB)" : "○ 未下载 (30 MB)");
-        mlkitCardStat.setTextColor(mlOk ? pal.emeraldText : pal.textMuted);
+        String cp = settings.customImportedPath();
+        File cf = cp.isEmpty() ? null : new File(cp);
+        boolean customOk = cf != null && cf.isFile() && cf.length() > 0L;
+        if (customOk) {
+            long cmb = Math.max(1L, cf.length() / (1024L * 1024L));
+            String rt = TrSettings.isGgufPath(cp) ? "llama.cpp GGUF" : "MediaPipe .task";
+            customStatusText.setText("已导入：" + cf.getName() + "（" + cmb + " MB · " + rt + "）");
+            customCardStat.setText("● " + cf.getName());
+            customCardStat.setTextColor(pal.emeraldText);
+        } else {
+            customStatusText.setText("未导入本地模型（支持手动导入 .gguf / .task / .litertlm）");
+            customCardStat.setText("○ 未导入（点模型页）");
+            customCardStat.setTextColor(pal.textMuted);
+        }
 
         onlineCardStat.setText(settings.hasOnlineConfig()
             ? ("● " + settings.apiModel())
@@ -1410,6 +1460,13 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, REQ_IMPORT_GGUF);
     }
 
+    private void pickCustomModel() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_IMPORT_CUSTOM);
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_OVERLAY) {
@@ -1430,6 +1487,8 @@ public final class MainActivity extends Activity {
             importModelUri(data.getData());
         } else if (requestCode == REQ_IMPORT_GGUF && resultCode == RESULT_OK && data != null && data.getData() != null) {
             importGgufUri(data.getData());
+        } else if (requestCode == REQ_IMPORT_CUSTOM && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            importCustomModelUri(data.getData());
         }
     }
 
@@ -1479,6 +1538,38 @@ public final class MainActivity extends Activity {
                 settings.setEngine(TrSettings.ENGINE_HYMT);
                 main.post(() -> {
                     Toast.makeText(this, "Hy-MT3 模型导入完成：" + dst.getName(), Toast.LENGTH_SHORT).show();
+                    updateUiState();
+                });
+            } catch (Exception ex) {
+                main.post(() -> Toast.makeText(this, "导入失败：" + ex.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    private void importCustomModelUri(Uri uri) {
+        Toast.makeText(this, "正在导入本地模型文件，请稍候…", Toast.LENGTH_SHORT).show();
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                String name = queryDisplayName(uri);
+                if (name == null || name.trim().isEmpty()) name = "custom_model.gguf";
+                name = name.trim();
+                String lower = name.toLowerCase(Locale.ROOT);
+                if (!lower.endsWith(".gguf") && !lower.endsWith(".task")
+                        && !lower.endsWith(".litertlm") && !lower.endsWith(".bin")) {
+                    name = name + ".gguf";
+                }
+                File dir = new File(getNoBackupFilesDir(), "custom-models");
+                if (!dir.isDirectory()) dir.mkdirs();
+                File dst = new File(dir, name);
+                try (InputStream in = getContentResolver().openInputStream(uri); FileOutputStream out = new FileOutputStream(dst)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                }
+                settings.setCustomImportedPath(dst.getAbsolutePath());
+                settings.setEngine(TrSettings.ENGINE_CUSTOM);
+                main.post(() -> {
+                    Toast.makeText(this, "自定义模型导入完成：" + dst.getName(), Toast.LENGTH_SHORT).show();
                     updateUiState();
                 });
             } catch (Exception ex) {

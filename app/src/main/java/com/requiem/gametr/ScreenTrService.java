@@ -116,7 +116,6 @@ public final class ScreenTrService extends Service {
 
     private TrSettings settings;
     private GameTrStore store;
-    private MlKitTranslator mlKit;
     private HyMtTranslator hyMt;
     private LocalLlmTranslator localLlm;
     private OnlineTranslator online;
@@ -197,7 +196,6 @@ public final class ScreenTrService extends Service {
         settings = new TrSettings(this);
         settings.migrateHotZoneV2();
         store = new GameTrStore(getNoBackupFilesDir());
-        mlKit = new MlKitTranslator();
         hyMt = new HyMtTranslator(this);
         localLlm = new LocalLlmTranslator(this);
         online = new OnlineTranslator();
@@ -690,9 +688,9 @@ public final class ScreenTrService extends Service {
         });
         addOrbMenuItem("切换引擎：" + engineShortName(settings.engine()), () -> {
             String cur = settings.engine();
-            String next = TrSettings.ENGINE_MLKIT.equals(cur) ? TrSettings.ENGINE_HYMT
-                : (TrSettings.ENGINE_HYMT.equals(cur) ? TrSettings.ENGINE_QWEN
-                : (TrSettings.ENGINE_QWEN.equals(cur) ? TrSettings.ENGINE_ONLINE : TrSettings.ENGINE_MLKIT));
+            String next = TrSettings.ENGINE_QWEN.equals(cur) ? TrSettings.ENGINE_HYMT
+                : (TrSettings.ENGINE_HYMT.equals(cur) ? TrSettings.ENGINE_CUSTOM
+                : (TrSettings.ENGINE_CUSTOM.equals(cur) ? TrSettings.ENGINE_ONLINE : TrSettings.ENGINE_QWEN));
             settings.setEngine(next);
             liveStatus = "已切换引擎：" + engineShortName(next);
             lastGrid = null;
@@ -892,9 +890,9 @@ public final class ScreenTrService extends Service {
 
     private static String engineShortName(String engine) {
         if (TrSettings.ENGINE_HYMT.equals(engine)) return "Hy-MT3";
-        if (TrSettings.ENGINE_QWEN.equals(engine)) return "Qwen低内存";
-        if (TrSettings.ENGINE_ONLINE.equals(engine)) return "在线云端";
-        return "MLKit极速";
+        if (TrSettings.ENGINE_QWEN.equals(engine)) return "Qwen 1.5B";
+        if (TrSettings.ENGINE_CUSTOM.equals(engine)) return "自定义模型";
+        return "在线云端";
     }
 
     private void applySubtitleLayout(Rect ocrBoundsCap) {
@@ -1176,15 +1174,34 @@ public final class ScreenTrService extends Service {
                         translated = online.translateFallback(english, settings, glossary, keepNames);
                         fallbackUsed = true;
                     }
-                } else if (TrSettings.ENGINE_ONLINE.equals(engine)) {
-                    translated = online.translate(english, settings, glossary);
+                } else if (TrSettings.ENGINE_CUSTOM.equals(engine)) {
+                    String cp = settings.customImportedPath();
+                    if (cp.isEmpty() || !new File(cp).isFile()) {
+                        throw new IllegalStateException("请先在「模型与接口」导入本地 .gguf 或 .task 模型");
+                    }
+                    if (TrSettings.isGgufPath(cp)) {
+                        if (localLlm != null) localLlm.close();
+                        translated = hyMt.translate(english, cp, glossary, keepNames);
+                    } else {
+                        if (hyMt != null) hyMt.close();
+                        translated = localLlm.translate(english, cp, glossary, keepNames);
+                    }
+                    if ((translated == null || translated.isEmpty()
+                            || GameTrOfflineText.isPromptLeak(translated)
+                            || GameTrOfflineText.isGarbledTranslation(english, translated))
+                            && online != null) {
+                        translated = online.translateFallback(english, settings, glossary, keepNames);
+                        fallbackUsed = true;
+                    }
                 } else {
-                    translated = mlKit.translate(english, glossary, keepNames);
+                    translated = online.translate(english, settings, glossary);
                 }
             } catch (Throwable ex) {
                 String errMsg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
                 liveStatus = "翻译异常：" + errMsg;
-                if ((TrSettings.ENGINE_HYMT.equals(engine) || TrSettings.ENGINE_QWEN.equals(engine))
+                if ((TrSettings.ENGINE_HYMT.equals(engine)
+                        || TrSettings.ENGINE_QWEN.equals(engine)
+                        || TrSettings.ENGINE_CUSTOM.equals(engine))
                         && online != null) {
                     try {
                         translated = online.translateFallback(english, settings, glossary, keepNames);
@@ -1466,7 +1483,6 @@ public final class ScreenTrService extends Service {
         running = false;
         main.removeCallbacks(pollTask);
         if (online != null) online.cancel();
-        if (mlKit != null) mlKit.close();
         if (hyMt != null) hyMt.close();
         if (localLlm != null) localLlm.close();
         if (store != null) store.close();

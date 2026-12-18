@@ -22,7 +22,7 @@ final class LocalLlmTranslator {
     private static final String MODEL_FILENAME = "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task";
     private static final String LEGACY_MODEL_FILENAME = "Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task";
     private static final long MIN_15B_BYTES = 1_000_000_000L;
-    private static final long MIN_ANY_MODEL_BYTES = 50_000_000L;
+    private static final long MIN_ANY_MODEL_BYTES = 20_000_000L;
     private static final String[] DOWNLOAD_URLS = new String[] {
         "https://hf-mirror.com/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/" + MODEL_FILENAME,
         "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/" + MODEL_FILENAME
@@ -279,6 +279,19 @@ final class LocalLlmTranslator {
         loadedPath = path;
         lastUsedAt = SystemClock.uptimeMillis();
         return engine;
+    }
+
+    void runSelfTest(String customPath, java.util.function.Consumer<String> onResult) {
+        dlExecutor.execute(() -> {
+            long t0 = SystemClock.uptimeMillis();
+            try {
+                String res = translate("Hello Aerith, let's go.", customPath, java.util.Collections.emptyMap(), true);
+                long ms = SystemClock.uptimeMillis() - t0;
+                onResult.accept("测试成功（" + ms + " ms）：" + (res == null || res.isEmpty() ? "[空输出]" : res));
+            } catch (Throwable t) {
+                onResult.accept("测试失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+            }
+        });
     }
 
     synchronized String translate(

@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class HyMtTranslator {
     private static final String MODEL_FILENAME = "Hy-MT3-1.8B-1.25bit.gguf";
     private static final long MIN_MODEL_BYTES = 200_000_000L;
+    private static final long MIN_CUSTOM_GGUF_BYTES = 20_000_000L;
     private static final String[] DOWNLOAD_URLS = new String[] {
         "https://hf-mirror.com/AngelSlim/Hy-MT3-1.8B-1.25bit-GGUF/resolve/main/" + MODEL_FILENAME,
         "https://huggingface.co/AngelSlim/Hy-MT3-1.8B-1.25bit-GGUF/resolve/main/" + MODEL_FILENAME
@@ -49,14 +50,17 @@ final class HyMtTranslator {
     File activeModelFile(String customPath) {
         if (customPath != null && !customPath.trim().isEmpty()) {
             File f = new File(customPath.trim());
-            if (f.isFile() && f.length() >= MIN_MODEL_BYTES) return f;
+            if (f.isFile() && f.length() >= MIN_CUSTOM_GGUF_BYTES) return f;
         }
         return defaultModelFile;
     }
 
     boolean ready(String customPath) {
-        File f = activeModelFile(customPath);
-        return f.isFile() && f.length() >= MIN_MODEL_BYTES;
+        if (customPath != null && !customPath.trim().isEmpty()) {
+            File f = new File(customPath.trim());
+            if (f.isFile() && f.length() >= MIN_CUSTOM_GGUF_BYTES) return true;
+        }
+        return defaultModelFile.isFile() && defaultModelFile.length() >= MIN_MODEL_BYTES;
     }
 
     boolean downloading() { return downloading.get(); }
@@ -69,7 +73,7 @@ final class HyMtTranslator {
             return;
         }
         File f = activeModelFile(customPath);
-        if (f.isFile() && f.length() >= MIN_MODEL_BYTES) {
+        if (ready(customPath)) {
             long mb = f.length() / (1024L * 1024L);
             status = "Hy-MT3 已就绪：" + f.getName() + "（" + mb + " MB · STQ1_0 NEON）";
         } else {
