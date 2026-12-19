@@ -74,13 +74,25 @@ final class PixelGlyphs {
     }
 
     private static long mask(Bitmap image, Rect box) {
-        long bits = 0;
+        int[] lumas = new int[64];
+        int sum = 0;
+        int idx = 0;
         for (int y = 0; y < 8; y++) {
             for (int x = 0; x < 8; x++) {
                 int pixel = image.getPixel(box.left + (2*x+1)*box.width()/16,
                     box.top + (2*y+1)*box.height()/16);
-                bits = (bits << 1) | ((pixel >> 8 & 255) >= 165 ? 1 : 0);
+                int r = (pixel >> 16) & 255;
+                int g = (pixel >> 8) & 255;
+                int b = pixel & 255;
+                int luma = (r * 3 + g * 6 + b) / 10;
+                lumas[idx++] = luma;
+                sum += luma;
             }
+        }
+        int threshold = Math.max(85, Math.min(200, sum / 64));
+        long bits = 0;
+        for (int i = 0; i < 64; i++) {
+            bits = (bits << 1) | (lumas[i] >= threshold ? 1 : 0);
         }
         return bits;
     }

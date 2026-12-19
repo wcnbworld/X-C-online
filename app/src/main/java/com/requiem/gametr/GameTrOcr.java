@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Offline ML Kit Latin OCR with 0.70x squeeze, white-text isolation pass, and row-level fusion. */
+/** Offline ML Kit Latin OCR with PixelReader refinement, 0.70x squeeze, bright/colored + light-box isolation, quiet-zone padding, and row-level fusion. */
 final class GameTrOcr {
     private static final Pattern WORD_PATTERN = Pattern.compile("[A-Za-z]{2,}");
     private static final Pattern HUD_NOISE = Pattern.compile(
@@ -160,10 +160,58 @@ final class GameTrOcr {
         }
     }
 
+    private static void scalePaddedScanCoordinates(Scan scan, int origW, int origH, int pad, int scaledW, int scaledH) {
+        int paddedW = origW + pad * 2;
+        int paddedH = origH + pad * 2;
+        float invX = (float) paddedW / (float) Math.max(1, scaledW);
+        float invY = (float) paddedH / (float) Math.max(1, scaledH);
+        if (!scan.bounds.isEmpty()) {
+            scan.bounds.left = Math.max(0, Math.min(origW, Math.round(scan.bounds.left * invX) - pad));
+            scan.bounds.top = Math.max(0, Math.min(origH, Math.round(scan.bounds.top * invY) - pad));
+            scan.bounds.right = Math.max(scan.bounds.left + 1, Math.min(origW, Math.round(scan.bounds.right * invX) - pad));
+            scan.bounds.bottom = Math.max(scan.bounds.top + 1, Math.min(origH, Math.round(scan.bounds.bottom * invY) - pad));
+        }
+        for (int i = 0; i < scan.rawLines.size(); i++) {
+            GameTrTextLayout.Line l = scan.rawLines.get(i);
+            int left = Math.max(0, Math.min(origW, Math.round(l.left * invX) - pad));
+            int top = Math.max(0, Math.min(origH, Math.round(l.top * invY) - pad));
+            int right = Math.max(left + 1, Math.min(origW, Math.round(l.right * invX) - pad));
+            int bottom = Math.max(top + 1, Math.min(origH, Math.round(l.bottom * invY) - pad));
+            scan.rawLines.set(i, new GameTrTextLayout.Line(l.text, left, top, right, bottom));
+        }
+    }
+
+    private static Scan readIsolatedBinary(int[] px, int w, int h, int pad) throws Exception {
+        int pw = w + pad * 2;
+        int ph = h + pad * 2;
+        Bitmap bw = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888);
+        bw.eraseColor(Color.WHITE);
+        bw.setPixels(px, 0, w, pad, pad, w, h);
+        Bitmap scaled = null;
+        try {
+            float sx = 1.60f;
+            float sy = 2.00f;
+            int maxScaled = 2200;
+            int sw = Math.max(1, Math.round(pw * sx));
+            int sh = Math.max(1, Math.round(ph * sy));
+            if (sw > maxScaled || sh > maxScaled) {
+                float down = maxScaled / (float) Math.max(sw, sh);
+                sw = Math.max(1, Math.round(sw * down));
+                sh = Math.max(1, Math.round(sh * down));
+            }
+            scaled = Bitmap.createScaledBitmap(bw, sw, sh, true);
+            Scan scan = read(scaled);
+            scalePaddedScanCoordinates(scan, w, h, pad, sw, sh);
+            return scan;
+        } finally {
+            if (scaled != null && scaled != bw) scaled.recycle();
+            bw.recycle();
+        }
+    }
+
     /**
-     * Isolates bright low-saturation white/light-gray dialogue text onto a pure white canvas
-     * (black text on white background) with 1.55x x 2.0x bilinear upscale, erasing busy brick/bookshelf
-     * pixel-art backgrounds that cause ML Kit to misread letters like "Sometime" as "50...".
+     * Isolates bright white/light-gray, yellow/gold, and mint/cyan game dialogue text onto a pure white
+     * canvas with a 16px quiet-zone border and 1.60x x 2.00x upscale, erasing busy pixel backgrounds.
      */
     private static Scan whiteTextPass(Bitmap source) throws Exception {
         int w = source.getWidth(), h = source.getHeight();
@@ -179,40 +227,55 @@ final class GameTrOcr {
             int b = c & 255;
             int maxC = Math.max(r, Math.max(g, b));
             int minC = Math.min(r, Math.min(g, b));
+            int sat = maxC - minC;
             int luma = (r * 3 + g * 6 + b) / 10;
-            if (luma >= 195 && (maxC - minC) <= 55) {
+            boolean isWhite = luma >= 195 && sat <= 55;
+            boolean isYellow = r >= 200 && g >= 170 && b <= 145 && (r - b) >= 65;
+            boolean isCyan = g >= 195 && b >= 195 && r <= 155 && (b - r) >= 55;
+            if (isWhite || isYellow || isCyan) {
                 px[i] = Color.BLACK;
                 textPixels++;
             } else {
                 px[i] = Color.WHITE;
             }
         }
-        // Skip if virtually no white text exists or if the frame itself is a bright white page.
+        // Skip if virtually no bright text exists or if the frame itself is a bright white page.
         if (textPixels < 16 || textPixels > (total * 45) / 100) {
             return null;
         }
-        Bitmap bw = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        bw.setPixels(px, 0, w, 0, 0, w, h);
-        Bitmap scaled = null;
-        try {
-            float sx = 1.55f;
-            float sy = 2.00f;
-            int maxScaled = 2200;
-            int sw = Math.max(1, Math.round(w * sx));
-            int sh = Math.max(1, Math.round(h * sy));
-            if (sw > maxScaled || sh > maxScaled) {
-                float down = maxScaled / (float) Math.max(sw, sh);
-                sw = Math.max(1, Math.round(sw * down));
-                sh = Math.max(1, Math.round(sh * down));
+        return readIsolatedBinary(px, w, h, 16);
+    }
+
+    /**
+     * Isolates dark text printed on light/parchment/cream RPG dialogue boxes (e.g. visual novels, menus).
+     */
+    private static Scan darkTextOnLightPass(Bitmap source) throws Exception {
+        int w = source.getWidth(), h = source.getHeight();
+        if (w < 16 || h < 16) return null;
+        int total = w * h;
+        int[] px = new int[total];
+        source.getPixels(px, 0, w, 0, 0, w, h);
+        int lightBg = 0;
+        int darkText = 0;
+        for (int i = 0; i < total; i++) {
+            int c = px[i];
+            int r = (c >> 16) & 255;
+            int g = (c >> 8) & 255;
+            int b = c & 255;
+            int luma = (r * 3 + g * 6 + b) / 10;
+            if (luma >= 170) lightBg++;
+            if (luma <= 95) {
+                px[i] = Color.BLACK;
+                darkText++;
+            } else {
+                px[i] = Color.WHITE;
             }
-            scaled = Bitmap.createScaledBitmap(bw, sw, sh, true);
-            Scan scan = read(scaled);
-            scaleScanCoordinates(scan, w, h, sw, sh);
-            return scan;
-        } finally {
-            if (scaled != null && scaled != bw) scaled.recycle();
-            bw.recycle();
         }
+        // Only run when the frame actually looks like dark text on a predominantly light dialog box.
+        if (lightBg < (total * 50) / 100 || darkText < 16 || darkText > (total * 35) / 100) {
+            return null;
+        }
+        return readIsolatedBinary(px, w, h, 16);
     }
 
     private static Scan fuseBest(Scan base, Scan candidate) {
@@ -246,11 +309,14 @@ final class GameTrOcr {
         }
         Text detected = Tasks.await(client().process(InputImage.fromBitmap(mutableScreen, 0)), 4, TimeUnit.SECONDS);
         Scan scan = new Scan(detected);
-        reader.refine(context, pkg, mutableScreen, detected, scan.rawLines);
-        if (!scan.rawLines.isEmpty()) {
-            Scan refined = new Scan(scan.rawLines);
-            refined.uncertain |= scan.uncertain;
-            scan = refined;
+        boolean refinedAny = reader.refine(context, pkg, mutableScreen, detected, scan.rawLines);
+        if (refinedAny && !scan.rawLines.isEmpty()) {
+            // Re-evaluate uncertainty from the refined text so cleanly fixed lines skip extra passes.
+            scan = new Scan(scan.rawLines);
+        } else if (!scan.rawLines.isEmpty()) {
+            Scan rebuilt = new Scan(scan.rawLines);
+            rebuilt.uncertain |= scan.uncertain;
+            scan = rebuilt;
         }
         if (!scan.text.isEmpty() && (scan.uncertain || GameTrOfflineText.needsPixelRetry(scan.text))) {
             Scan squeezed = pixelSqueeze(mutableScreen);
@@ -261,6 +327,12 @@ final class GameTrOcr {
                 || GameTrOfflineText.needsPixelRetry(GameTrOfflineText.fixOcrNoise(scan.text))) {
             Scan white = whiteTextPass(mutableScreen);
             scan = fuseBest(scan, white);
+        }
+        if (scan.text.isEmpty() || scan.uncertain
+                || GameTrOfflineText.needsPixelRetry(scan.text)
+                || GameTrOfflineText.needsPixelRetry(GameTrOfflineText.fixOcrNoise(scan.text))) {
+            Scan darkOnLight = darkTextOnLightPass(mutableScreen);
+            scan = fuseBest(scan, darkOnLight);
         }
         return scan;
     }

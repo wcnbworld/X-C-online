@@ -57,11 +57,12 @@ final class PixelReader {
         }
     }
 
-    synchronized void refine(Context context, String pkg, Bitmap image, Text text, List<Line> lines) {
-        if (disabled || lines.isEmpty()) return;
+    synchronized boolean refine(Context context, String pkg, Bitmap image, Text text, List<Line> lines) {
+        if (disabled || lines.isEmpty()) return false;
         SharedPreferences profile = "_global".equals(pkg) ? null
             : context.getSharedPreferences("pixels." + pkg, Context.MODE_PRIVATE);
-        int remaining = 3;
+        int linesLeft = 4;
+        boolean modified = false;
         try {
             for (Text.TextBlock block : text.getTextBlocks()) {
                 for (Text.Line source : block.getLines()) {
@@ -74,14 +75,19 @@ final class PixelReader {
                         || GameTrOfflineText.needsPixelRetry(line.text)
                         || line.text.matches(".*([0-9][A-Za-z]|[A-Za-z][0-9]).*");
                     if (!suspect) continue;
-                    if (remaining-- == 0) return;
+                    if (linesLeft-- <= 0) return modified;
                     open(context);
+                    Rect cropBox = new Rect(
+                        Math.min(box.left, line.left),
+                        Math.min(box.top, line.top),
+                        Math.max(box.right, line.right),
+                        Math.max(box.bottom, line.bottom)
+                    );
                     int preference = profile == null ? 0 : profile.getInt("contrast", 0);
                     boolean binary = preference > 0;
-                    Reading best = recognize(image, box, binary);
-                    if (best.confidence < .94 && remaining > 0) {
-                        remaining--;
-                        Reading other = recognize(image, box, !binary);
+                    Reading best = recognize(image, cropBox, binary);
+                    if (best.confidence < .94) {
+                        Reading other = recognize(image, cropBox, !binary);
                         double margin = Math.abs(other.confidence - best.confidence);
                         if (other.confidence > best.confidence) {
                             best = other;
@@ -96,6 +102,7 @@ final class PixelReader {
                     String selected = PixelGlyphs.choose(profile, image, source, line.text, best.text, best.confidence);
                     if (!selected.equals(line.text)) {
                         lines.set(index, new Line(selected, line.left, line.top, line.right, line.bottom));
+                        modified = true;
                     }
                 }
             }
@@ -103,6 +110,7 @@ final class PixelReader {
             Log.w("PixelReader", "Using ML Kit for this session", e);
             close();
         }
+        return modified;
     }
 
     private static int find(List<Line> lines, Rect box) {
@@ -110,7 +118,25 @@ final class PixelReader {
             Line l = lines.get(i);
             if (l.left == box.left && l.top == box.top && l.right == box.right && l.bottom == box.bottom) return i;
         }
-        return -1;
+        // Fallback when recoverPrefix() expanded line.left to attach a detached glyph box.
+        int bestIdx = -1;
+        int bestScore = Integer.MAX_VALUE;
+        int boxCy = box.centerY();
+        int boxH = Math.max(1, box.height());
+        for (int i = 0; i < lines.size(); i++) {
+            Line l = lines.get(i);
+            int dy = Math.abs(l.centerY() - boxCy);
+            int dRight = Math.abs(l.right - box.right);
+            int overlapX = Math.min(l.right, box.right) - Math.max(l.left, box.left);
+            if (dy <= Math.max(4, boxH / 3) && dRight <= Math.max(8, boxH / 2) && overlapX > 0) {
+                int score = dy + dRight + Math.abs(l.top - box.top);
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestIdx = i;
+                }
+            }
+        }
+        return bestIdx;
     }
 
     private Reading recognize(Bitmap image, Rect box, boolean binary) throws OrtException {
@@ -125,11 +151,19 @@ final class PixelReader {
         resized.getPixels(pixels, 0, width, 0, 0, width, 48);
         if (resized != original) resized.recycle();
         if (original != image) original.recycle();
-        float[] data = new float[3*plane];
+        int[] grays = new int[plane];
         for (int i = 0; i < plane; i++) {
             int color = pixels[i];
-            int gray = ((color & 255) + (color >> 8 & 255)*2 + (color >> 16 & 255))/4;
-            float value = binary ? (gray >= 165 ? 1 : -1) : gray/127.5f - 1;
+            int r = (color >> 16) & 255;
+            int g = (color >> 8) & 255;
+            int b = color & 255;
+            grays[i] = (r * 3 + g * 6 + b) / 10;
+        }
+        int threshold = binary ? otsuThreshold(grays) : 128;
+        float[] data = new float[3*plane];
+        for (int i = 0; i < plane; i++) {
+            int gray = grays[i];
+            float value = binary ? (gray >= threshold ? 1 : -1) : gray/127.5f - 1;
             data[i] = data[i+plane] = data[i+2*plane] = value;
         }
         String name = session.getInputNames().iterator().next();
@@ -151,6 +185,37 @@ final class PixelReader {
             }
             return new Reading(out.toString().trim(), confidence / Math.max(1, count));
         }
+    }
+
+    /** Computes Otsu's adaptive threshold over a cropped line to handle dim, colored, and light-box text. */
+    private static int otsuThreshold(int[] grays) {
+        int total = grays.length;
+        if (total == 0) return 165;
+        int[] hist = new int[256];
+        double sum = 0;
+        for (int g : grays) {
+            hist[g]++;
+            sum += g;
+        }
+        double sumB = 0;
+        int wB = 0;
+        double maxVar = -1;
+        int threshold = 165;
+        for (int t = 0; t < 256; t++) {
+            wB += hist[t];
+            if (wB == 0) continue;
+            int wF = total - wB;
+            if (wF == 0) break;
+            sumB += (double) t * hist[t];
+            double mB = sumB / wB;
+            double mF = (sum - sumB) / wF;
+            double var = (double) wB * (double) wF * (mB - mF) * (mB - mF);
+            if (var > maxVar) {
+                maxVar = var;
+                threshold = t;
+            }
+        }
+        return Math.max(70, Math.min(215, threshold));
     }
 
     private static final class Reading {
