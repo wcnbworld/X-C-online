@@ -84,21 +84,24 @@ final class PixelReader {
                         Math.max(box.bottom, line.bottom)
                     );
                     int preference = profile == null ? 0 : profile.getInt("contrast", 0);
-                    boolean binary = preference > 0;
-                    Reading best = recognize(image, cropBox, binary);
-                    if (best.confidence < .94) {
-                        Reading other = recognize(image, cropBox, !binary);
-                        double margin = Math.abs(other.confidence - best.confidence);
-                        if (other.confidence > best.confidence) {
-                            best = other;
-                            binary = !binary;
+                    // Always prefer normal continuous grayscale first; retry with soft contrast stretch if uncertain.
+                    Reading normal = recognize(image, cropBox, false);
+                    boolean normalValid = isAcceptableCandidate(line.text, normal);
+                    Reading best = normal;
+                    boolean usedStretch = false;
+                    if (!normalValid || normal.confidence < .94) {
+                        Reading stretched = recognize(image, cropBox, true);
+                        boolean stretchValid = isAcceptableCandidate(line.text, stretched);
+                        if (stretchValid && (!normalValid || stretched.confidence > normal.confidence + 0.03)) {
+                            best = stretched;
+                            usedStretch = true;
                         }
-                        if (profile != null && best.confidence > .92 && margin > .02) {
-                            int next = Math.max(-4, Math.min(4, preference + (binary ? 1 : -1)));
+                        if (profile != null && best.confidence > .92 && (normalValid || stretchValid)) {
+                            int next = Math.max(-4, Math.min(4, preference + (usedStretch ? 1 : -1)));
                             profile.edit().putInt("contrast", next).apply();
                         }
                     }
-                    if (best.confidence < .85 || best.text.isEmpty()) continue;
+                    if (!isAcceptableCandidate(line.text, best)) continue;
                     String selected = PixelGlyphs.choose(profile, image, source, line.text, best.text, best.confidence);
                     if (!selected.equals(line.text)) {
                         lines.set(index, new Line(selected, line.left, line.top, line.right, line.bottom));
@@ -139,7 +142,14 @@ final class PixelReader {
         return bestIdx;
     }
 
-    private Reading recognize(Bitmap image, Rect box, boolean binary) throws OrtException {
+    private static boolean isAcceptableCandidate(String raw, Reading r) {
+        if (r == null || r.text == null || r.text.isEmpty() || r.confidence < .85) return false;
+        if (PixelGlyphs.isLikelyHallucination(raw, r.text)) return false;
+        return GameTrOfflineText.readabilityScore(GameTrOfflineText.fixOcrNoise(r.text)) > 0
+            || r.confidence >= .96;
+    }
+
+    private Reading recognize(Bitmap image, Rect box, boolean softStretch) throws OrtException {
         Rect crop = new Rect(box);
         crop.inset(-2, -Math.max(1, box.height()/8));
         if (!crop.intersect(0, 0, image.getWidth(), image.getHeight())) return new Reading("", 0);
@@ -159,12 +169,25 @@ final class PixelReader {
             int b = color & 255;
             grays[i] = (r * 3 + g * 6 + b) / 10;
         }
-        int threshold = binary ? otsuThreshold(grays) : 128;
         float[] data = new float[3*plane];
-        for (int i = 0; i < plane; i++) {
-            int gray = grays[i];
-            float value = binary ? (gray >= threshold ? 1 : -1) : gray/127.5f - 1;
-            data[i] = data[i+plane] = data[i+2*plane] = value;
+        if (softStretch) {
+            int[] range = percentileRange(grays, 5, 95);
+            int lo = range[0];
+            int hi = range[1];
+            float span = Math.max(24f, hi - lo);
+            for (int i = 0; i < plane; i++) {
+                float norm = (grays[i] - lo) / span;
+                if (norm < 0f) norm = 0f;
+                else if (norm > 1f) norm = 1f;
+                // Keep continuous anti-aliased edges mapped to [-1, +1] without hard +/-1 clipping artifacts.
+                float value = norm * 2f - 1f;
+                data[i] = data[i+plane] = data[i+2*plane] = value;
+            }
+        } else {
+            for (int i = 0; i < plane; i++) {
+                float value = grays[i] / 127.5f - 1f;
+                data[i] = data[i+plane] = data[i+2*plane] = value;
+            }
         }
         String name = session.getInputNames().iterator().next();
         try (OnnxTensor tensor = OnnxTensor.createTensor(environment, FloatBuffer.wrap(data), new long[]{1,3,48,width});
@@ -187,35 +210,28 @@ final class PixelReader {
         }
     }
 
-    /** Computes Otsu's adaptive threshold over a cropped line to handle dim, colored, and light-box text. */
-    private static int otsuThreshold(int[] grays) {
+    /** Computes robust [lowPct, highPct] luminance bounds for soft linear contrast stretching. */
+    private static int[] percentileRange(int[] grays, int lowPct, int highPct) {
         int total = grays.length;
-        if (total == 0) return 165;
+        if (total == 0) return new int[] { 0, 255 };
         int[] hist = new int[256];
-        double sum = 0;
-        for (int g : grays) {
-            hist[g]++;
-            sum += g;
-        }
-        double sumB = 0;
-        int wB = 0;
-        double maxVar = -1;
-        int threshold = 165;
-        for (int t = 0; t < 256; t++) {
-            wB += hist[t];
-            if (wB == 0) continue;
-            int wF = total - wB;
-            if (wF == 0) break;
-            sumB += (double) t * hist[t];
-            double mB = sumB / wB;
-            double mF = (sum - sumB) / wF;
-            double var = (double) wB * (double) wF * (mB - mF) * (mB - mF);
-            if (var > maxVar) {
-                maxVar = var;
-                threshold = t;
+        for (int g : grays) hist[Math.max(0, Math.min(255, g))]++;
+        int lowTarget = (total * lowPct) / 100;
+        int highTarget = (total * highPct) / 100;
+        int acc = 0, lo = 0, hi = 255;
+        boolean foundLo = false;
+        for (int v = 0; v < 256; v++) {
+            acc += hist[v];
+            if (!foundLo && acc >= lowTarget) {
+                lo = v;
+                foundLo = true;
+            }
+            if (acc >= highTarget) {
+                hi = v;
+                break;
             }
         }
-        return Math.max(70, Math.min(215, threshold));
+        return new int[] { lo, hi };
     }
 
     private static final class Reading {

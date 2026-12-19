@@ -219,6 +219,32 @@ final class GameTrOcr {
         int total = w * h;
         int[] px = new int[total];
         source.getPixels(px, 0, w, 0, 0, w, h);
+        int[] hist = new int[256];
+        int maxLuma = 0;
+        for (int i = 0; i < total; i++) {
+            int c = px[i];
+            int r = (c >> 16) & 255;
+            int g = (c >> 8) & 255;
+            int b = c & 255;
+            int luma = (r * 3 + g * 6 + b) / 10;
+            hist[luma]++;
+            if (luma > maxLuma) maxLuma = luma;
+        }
+        int acc = 0, medianLuma = 0;
+        int half = total / 2;
+        for (int v = 0; v < 256; v++) {
+            acc += hist[v];
+            if (acc >= half) {
+                medianLuma = v;
+                break;
+            }
+        }
+        // Relax threshold on dim semi-transparent dark boxes (e.g. off-white text around luma 150-185).
+        boolean dimFrame = maxLuma <= 188 && maxLuma >= 125 && medianLuma <= 95 && (maxLuma - medianLuma) >= 55;
+        int whiteLumaThr = dimFrame ? Math.max(125, maxLuma - 28) : 195;
+        int whiteSatMax = dimFrame ? 45 : 55;
+        int maxTextPct = dimFrame ? 35 : 45;
+
         int textPixels = 0;
         for (int i = 0; i < total; i++) {
             int c = px[i];
@@ -229,7 +255,7 @@ final class GameTrOcr {
             int minC = Math.min(r, Math.min(g, b));
             int sat = maxC - minC;
             int luma = (r * 3 + g * 6 + b) / 10;
-            boolean isWhite = luma >= 195 && sat <= 55;
+            boolean isWhite = luma >= whiteLumaThr && sat <= whiteSatMax;
             boolean isYellow = r >= 200 && g >= 170 && b <= 145 && (r - b) >= 65;
             boolean isCyan = g >= 195 && b >= 195 && r <= 155 && (b - r) >= 55;
             if (isWhite || isYellow || isCyan) {
@@ -239,8 +265,8 @@ final class GameTrOcr {
                 px[i] = Color.WHITE;
             }
         }
-        // Skip if virtually no bright text exists or if the frame itself is a bright white page.
-        if (textPixels < 16 || textPixels > (total * 45) / 100) {
+        // Skip if virtually no bright text exists or if the frame itself is a bright white/gray page.
+        if (textPixels < 16 || textPixels > (total * maxTextPct) / 100) {
             return null;
         }
         return readIsolatedBinary(px, w, h, 16);

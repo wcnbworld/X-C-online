@@ -7,13 +7,32 @@ import com.google.mlkit.vision.text.Text;
 
 /** Store only small normalized masks for ambiguous glyphs, isolated by package. */
 final class PixelGlyphs {
+    /** Detects known PP-OCRv5 high-confidence glued CMY/color hallucinations on noisy/high-contrast crops. */
+    static boolean isLikelyHallucination(String raw, String candidate) {
+        if (candidate == null || candidate.trim().isEmpty()) return true;
+        String lowerCand = candidate.toLowerCase(java.util.Locale.ROOT);
+        String lowerRaw = raw == null ? "" : raw.toLowerCase(java.util.Locale.ROOT);
+        // Reject synthetic glued CMY artifacts unless the original line itself mentions those words.
+        boolean hasCmyToken = lowerCand.contains("cyanm") || lowerCand.contains("mgeta")
+            || lowerCand.contains("mageta") || lowerCand.contains("cYel".toLowerCase(java.util.Locale.ROOT))
+            || lowerCand.contains("cyam") || lowerCand.contains("cyanma");
+        boolean hasGluedYellow = lowerCand.matches(".*(?:cyan|magen|genta|cyam|cyel|mget).*yel.*")
+            && !lowerRaw.contains("yellow");
+        return hasCmyToken || hasGluedYellow;
+    }
+
     static String choose(SharedPreferences prefs, Bitmap image, Text.Line source,
                          String raw, String candidate, double confidence) {
+        if (candidate == null || candidate.trim().isEmpty() || isLikelyHallucination(raw, candidate)) {
+            return raw;
+        }
         String original = GameTrOfflineText.fixOcrNoise(raw);
         String proposed = GameTrOfflineText.fixOcrNoise(candidate);
 
-        int delta = GameTrOfflineText.readabilityScore(proposed)
-            - GameTrOfflineText.readabilityScore(original);
+        int origScore = GameTrOfflineText.readabilityScore(original);
+        int propScore = GameTrOfflineText.readabilityScore(proposed);
+        int delta = propScore - origScore;
+        if (propScore <= 0 && origScore > 0) return raw;
         String compact = raw.replace(" ", "");
         String alternate = candidate.replace(" ", "");
         int votes = 0;
@@ -32,7 +51,7 @@ final class PixelGlyphs {
             if (votes <= 0 || delta <= 0 || !numbers(proposed).isEmpty()
                     || original.matches(".*\\b[0-9]+\\b.*")) return raw;
         }
-        if (votes > 0 || (delta > 0 && confidence >= .90
+        if (votes > 0 || (delta > 0 && propScore > 0 && confidence >= .90
                 && candidate.length() >= raw.length() * .75)) return candidate;
         return raw;
     }
